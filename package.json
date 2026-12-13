@@ -45,6 +45,8 @@
     "@types/node": "^24.19.5",
     "@types/pg": "^8.23.1",
     "@types/supertest": "^7.2.1",
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
     "eslint": "^10.17.0",
     "eslint-config-prettier": "^10.2.0",
     "globals": "^17.15.0",

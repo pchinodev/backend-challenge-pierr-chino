@@ -4,6 +4,7 @@ import { ConfigModule } from './config/config.module.js';
 import { DatabaseModule } from './database/database.module.js';
 import { HealthController } from './health/health.controller.js';
 import { LoggingModule } from './logging/logging.module.js';
+import { PromotionsModule } from './promotions/promotions.module.js';
 
 /** Módulo raíz de la API HTTP. */
 @Module({})
@@ -15,6 +16,7 @@ export class AppModule {
         ConfigModule.forRoot(config),
         LoggingModule.forRoot(config, 'api'),
         DatabaseModule,
+        PromotionsModule,
       ],
       controllers: [HealthController],
     };

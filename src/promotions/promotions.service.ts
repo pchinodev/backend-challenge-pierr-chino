@@ -1,0 +1,58 @@
+import { Inject, Injectable } from '@nestjs/common';
+import type { Pool } from 'pg';
+import { PG_POOL } from '../database/database.module.js';
+import { withTransaction } from '../database/transaction.js';
+import type { CreatePromotionDto } from './dto/create-promotion.dto.js';
+import type { PromotionDto } from './dto/promotion.dto.js';
+
+interface PromotionRow {
+  id: string;
+  name: string;
+  total_slots: number;
+  starts_at: Date;
+  ends_at: Date;
+  created_at: Date;
+}
+
+@Injectable()
+export class PromotionsService {
+  constructor(@Inject(PG_POOL) private readonly pool: Pool) {}
+
+  /**
+   * Crea la promoción y exactamente total_slots cupos FREE en una sola transacción
+   * (invariante 1): o queda todo, o no queda nada.
+   */
+  async create(input: CreatePromotionDto): Promise<PromotionDto> {
+    const row = await withTransaction(this.pool, async (client) => {
+      const { rows } = await client.query<PromotionRow>(
+        `INSERT INTO promotions (name, total_slots, starts_at, ends_at)
+         VALUES ($1, $2, $3, $4)
+         RETURNING id, name, total_slots, starts_at, ends_at, created_at`,
+        [input.name, input.total_slots, input.starts_at, input.ends_at],
+      );
+      const promotion = rows[0];
+      if (!promotion) throw new Error('INSERT de la promoción sin filas');
+
+      const slots = await client.query(
+        `INSERT INTO slots (promotion_id)
+         SELECT $1 FROM generate_series(1, $2::integer)`,
+        [promotion.id, promotion.total_slots],
+      );
+      if (slots.rowCount !== promotion.total_slots) {
+        throw new Error(
+          `Se insertaron ${slots.rowCount} cupos en vez de ${promotion.total_slots}`,
+        );
+      }
+      return promotion;
+    });
+
+    return {
+      id: row.id,
+      name: row.name,
+      total_slots: row.total_slots,
+      starts_at: row.starts_at.toISOString(),
+      ends_at: row.ends_at.toISOString(),
+      created_at: row.created_at.toISOString(),
+    };
+  }
+}

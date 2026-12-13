@@ -1,13 +1,12 @@
 import 'reflect-metadata';
-import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { Logger } from 'nestjs-pino';
 import type { Pool } from 'pg';
 import { AppModule } from './app.module.js';
+import { configureApp } from './app.setup.js';
 import { loadConfigOrExit } from './config/config.js';
 import { PG_POOL } from './database/database.module.js';
 import { runMigrations } from './database/migrator.js';
-import { setupSwagger } from './swagger.js';
 
 async function bootstrap(): Promise<void> {
   const config = loadConfigOrExit();
@@ -23,15 +22,8 @@ async function bootstrap(): Promise<void> {
     log: (message) => logger.log(message, 'Migrator'),
   });
 
-  app.useGlobalPipes(
-    new ValidationPipe({
-      whitelist: true,
-      forbidNonWhitelisted: true,
-      transform: true,
-    }),
-  );
+  configureApp(app);
   app.enableShutdownHooks();
-  setupSwagger(app);
 
   await app.listen(config.port);
   logger.log(`API escuchando en el puerto ${config.port}`, 'Bootstrap');

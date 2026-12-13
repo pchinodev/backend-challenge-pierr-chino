@@ -133,7 +133,7 @@ describe('ProviderClient', () => {
   });
 
   it('IT-29: consulta el GET con el claim_ref codificado', async () => {
-    const fetchFn = vi.fn(() =>
+    const fetchFn = vi.fn((_url: string | URL | Request) =>
       Promise.resolve(json(200, { status: 'REJECTED' })),
     );
     const client = new ProviderClient(config, fetchFn);
