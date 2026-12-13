@@ -42,6 +42,9 @@ const configSchema = z.object({
   ),
   WORKER_CONCURRENCY: entero(1, 1_000, 20),
   WORKER_POLL_MS: entero(10, 60_000, 300),
+  // Backoff exponencial con jitter ante 503 o resultados ambiguos; tope de 2 min.
+  WORKER_RETRY_BASE_MS: entero(1, 60_000, 1_000),
+  WORKER_RETRY_MAX_MS: entero(1, 120_000, 120_000),
   LOG_LEVEL: optional(
     z
       .enum(LOG_LEVELS, { error: `debe ser uno de: ${LOG_LEVELS.join(', ')}` })
@@ -57,6 +60,8 @@ export type AppConfig = Readonly<{
   quarantineMinutes: number;
   workerConcurrency: number;
   workerPollMs: number;
+  workerRetryBaseMs: number;
+  workerRetryMaxMs: number;
   logLevel: (typeof LOG_LEVELS)[number];
 }>;
 
@@ -88,6 +93,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     quarantineMinutes: c.QUARANTINE_MINUTES,
     workerConcurrency: c.WORKER_CONCURRENCY,
     workerPollMs: c.WORKER_POLL_MS,
+    workerRetryBaseMs: c.WORKER_RETRY_BASE_MS,
+    workerRetryMaxMs: c.WORKER_RETRY_MAX_MS,
     logLevel: c.LOG_LEVEL,
   });
 }

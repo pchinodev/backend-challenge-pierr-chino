@@ -1,4 +1,5 @@
 import { type DynamicModule, Module } from '@nestjs/common';
+import { ConfirmationModule } from './confirmation/confirmation.module.js';
 import type { AppConfig } from './config/config.js';
 import { ConfigModule } from './config/config.module.js';
 import { DatabaseModule } from './database/database.module.js';
@@ -16,6 +17,7 @@ export class WorkerModule {
         LoggingModule.forRoot(config, 'worker'),
         DatabaseModule,
         ProviderModule,
+        ConfirmationModule,
       ],
     };
   }

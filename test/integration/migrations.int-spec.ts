@@ -10,6 +10,9 @@ import {
 } from '../../src/database/migrator.js';
 import { startPostgres } from '../support/postgres.js';
 
+/** Migraciones del repositorio, en orden. */
+const MIGRATIONS = ['001_esquema_inicial', '002_outbox_dead_letter'];
+
 describe('Migraciones', () => {
   let db: Awaited<ReturnType<typeof startPostgres>>;
   let dbCounter = 0;
@@ -38,13 +41,13 @@ describe('Migraciones', () => {
   it('migrar dos veces no falla y la segunda vez no aplica nada', async () => {
     const pool = await freshDatabase();
     try {
-      expect(await runMigrations(pool)).toEqual(['001_esquema_inicial']);
+      expect(await runMigrations(pool)).toEqual(MIGRATIONS);
       expect(await runMigrations(pool)).toEqual([]);
 
       const { rows } = await pool.query<{ version: string }>(
-        'SELECT version FROM schema_migrations',
+        'SELECT version FROM schema_migrations ORDER BY version',
       );
-      expect(rows).toEqual([{ version: '001_esquema_inicial' }]);
+      expect(rows).toEqual(MIGRATIONS.map((version) => ({ version })));
     } finally {
       await pool.end();
     }
@@ -59,7 +62,7 @@ describe('Migraciones', () => {
         runMigrations(poolA),
         runMigrations(poolB),
       ]);
-      expect([...a, ...b]).toEqual(['001_esquema_inicial']);
+      expect([...a, ...b]).toEqual(MIGRATIONS);
     } finally {
       await Promise.all([poolA.end(), poolB.end()]);
     }

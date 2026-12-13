@@ -11,6 +11,8 @@ describe('loadConfig', () => {
       quarantineMinutes: 10,
       workerConcurrency: 20,
       workerPollMs: 300,
+      workerRetryBaseMs: 1_000,
+      workerRetryMaxMs: 120_000,
       logLevel: 'info',
     });
   });
@@ -56,6 +58,8 @@ describe('loadConfig', () => {
     ['QUARANTINE_MINUTES', '0'],
     ['WORKER_CONCURRENCY', '2.5'],
     ['WORKER_POLL_MS', '-300'],
+    ['WORKER_RETRY_BASE_MS', '0'],
+    ['WORKER_RETRY_MAX_MS', '120001'],
     ['LOG_LEVEL', 'verbose'],
   ])('rechaza %s=%s', (name, value) => {
     expect(() => loadConfig({ [name]: value })).toThrow(ConfigError);
