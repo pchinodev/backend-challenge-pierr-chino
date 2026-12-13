@@ -1,0 +1,94 @@
+openapi: 3.0.3
+info:
+  title: API de Confirmaciones
+  version: 1.0.0
+  description: |
+    Confirma o rechaza la entrega de un beneficio asociado a un reclamo.
+    Tiempo de procesamiento típico: 2 a 8 s.
+servers:
+  - url: http://localhost:9000
+    description: Proveedor local (docker compose up)
+paths:
+  /v1/confirmations:
+    post:
+      summary: Solicitar la confirmación de un reclamo
+      operationId: createConfirmation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ConfirmationRequest' }
+            example: { claim_ref: c-9f2a, user_id: u-1029, promo_id: promo-navidad-2026 }
+      responses:
+        '200':
+          description: Reclamo confirmado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Confirmation' }
+              example: { claim_ref: c-9f2a, status: CONFIRMED }
+        '409':
+          description: El claim_ref ya existe; devuelve el estado guardado (CONFIRMED o REJECTED)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Confirmation' }
+              examples:
+                confirmado: { value: { claim_ref: c-9f2a, status: CONFIRMED } }
+                rechazado: { value: { claim_ref: c-9f2a, status: REJECTED } }
+        '422':
+          description: Confirmación rechazada
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Confirmation' }
+              example: { claim_ref: c-9f2a, status: REJECTED }
+        '400':
+          description: Falta un campo obligatorio o el JSON no es válido
+          content:
+            application/json:
+              example: { error: "claim_ref, user_id and promo_id are required" }
+        '503':
+          description: Error transitorio; la solicitud no se registró
+          content:
+            application/json:
+              example: { error: service unavailable }
+  /v1/confirmations/{claim_ref}:
+    get:
+      summary: Consultar una confirmación
+      operationId: getConfirmation
+      parameters:
+        - name: claim_ref
+          in: path
+          required: true
+          schema: { type: string }
+          example: c-9f2a
+      responses:
+        '200':
+          description: Estado guardado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConfirmationStatus' }
+              example: { status: CONFIRMED }
+        '404':
+          description: No existe una confirmación con ese claim_ref
+          content:
+            application/json:
+              example: { error: not found }
+components:
+  schemas:
+    ConfirmationRequest:
+      type: object
+      required: [claim_ref, user_id, promo_id]
+      properties:
+        claim_ref: { type: string, description: Referencia única del reclamo en el sistema del integrador }
+        user_id: { type: string }
+        promo_id: { type: string }
+    Confirmation:
+      type: object
+      required: [claim_ref, status]
+      properties:
+        claim_ref: { type: string }
+        status: { type: string, enum: [CONFIRMED, REJECTED] }
+    ConfirmationStatus:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [CONFIRMED, REJECTED] }

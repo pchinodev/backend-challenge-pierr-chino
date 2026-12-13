@@ -1,0 +1,15 @@
+# Proveedor de confirmaciones (entorno local). Ver PROVIDER_README.md.
+services:
+  provider:
+    image: cupos-provider:1.0
+    ports:
+      - "9000:9000"
+    # Aislamiento: sin privilegios, sistema de archivos de solo lectura.
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+  # Servicios del integrador: agregarlos debajo. No modificar "provider".
+  # Dentro de esta red el proveedor responde en http://provider:9000
