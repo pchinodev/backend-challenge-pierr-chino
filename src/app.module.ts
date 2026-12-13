@@ -1,4 +1,5 @@
 import { type DynamicModule, Module } from '@nestjs/common';
+import { ClaimsModule } from './claims/claims.module.js';
 import type { AppConfig } from './config/config.js';
 import { ConfigModule } from './config/config.module.js';
 import { DatabaseModule } from './database/database.module.js';
@@ -17,6 +18,7 @@ export class AppModule {
         LoggingModule.forRoot(config, 'api'),
         DatabaseModule,
         PromotionsModule,
+        ClaimsModule,
       ],
       controllers: [HealthController],
     };
