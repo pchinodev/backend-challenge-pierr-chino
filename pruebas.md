@@ -30,7 +30,7 @@ Cada tipo de prueba tiene su propio comando, para correrlos por separado en loca
 | Integración (IT) | Jest, Testcontainers (Postgres y RabbitMQ), nock (proveedor simulado) | `npm run test:int` | Docker | Cada push |
 | Servicio (ST) | Supertest, jest-openapi, swagger-cli | `npm run test:api` | Docker | Cada push |
 | Funcionales E2E (FT) | Jest + Supertest contra el sistema levantado con compose | `npm run test:e2e` | `docker compose` arriba con el override de pruebas | Pull request y manual |
-| Concurrencia (CT) | Jest + `Promise.all` con undici, verificación por SQL | `npm run test:concurrency` | `docker compose` arriba | Pull request y manual |
+| Concurrencia (CT) | Jest + `Promise.all` con undici, verificación por SQL | `npm run test:concurrency` | Docker (CT-01 y CT-02, con Testcontainers); `docker compose` arriba (CT-03 y CT-04) | Pull request y manual |
 | Performance (PT) | k6 en un contenedor | `docker compose --profile perf run --rm k6 run /scripts/peak.js` | `docker compose` arriba | Solo manual |
 | Regresión (RT) | GitHub Actions | Se dispara solo | — | Siempre |
 
@@ -157,7 +157,7 @@ FT-03 necesita forzar un rechazo del proveedor. Cómo hacerlo depende del sandbo
 
 ## Casos de concurrencia y performance
 
-La concurrencia demuestra la regla número uno del reto; la performance respalda el diseño para el pico de 300 req/s. Ambas corren contra el sistema levantado con compose, y al final verifican la base por SQL, no solo las respuestas HTTP.
+La concurrencia demuestra la regla número uno del reto; la performance respalda el diseño para el pico de 300 req/s. CT-01 y CT-02 levantan la API y Postgres con Testcontainers, sin depender del compose; CT-03, CT-04 y la performance corren contra el sistema levantado con compose. Todas verifican al final la base por SQL, no solo las respuestas HTTP.
 
 **Concurrencia** (`npm run test:concurrency`):
 

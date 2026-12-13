@@ -23,7 +23,7 @@ npm run test:unit         # sin dependencias externas
 npm run test:int          # Testcontainers (requiere Docker)
 npm run test:api          # servicio: Supertest + validación OpenAPI
 npm run test:e2e          # contra el sistema levantado con compose
-npm run test:concurrency  # contra el sistema levantado con compose
+npm run test:concurrency  # CT-01 y CT-02 con Testcontainers (requiere Docker)
 docker compose up --build # todo el sistema; requiere cargar antes la imagen del proveedor
 ```
 
