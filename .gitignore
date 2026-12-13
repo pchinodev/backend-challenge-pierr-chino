@@ -70,3 +70,6 @@ provider/PROVIDER_README.md
 !.env.example
 *.pem
 *.key
+
+# Ajustes locales de compose
+docker-compose.override.yml
