@@ -1,0 +1,21 @@
+# Solo entra a la imagen lo necesario para compilar
+node_modules
+dist
+coverage
+.git
+.github
+.vscode
+.idea
+test
+provider
+*.md
+*.pdf
+*.tar
+*.tar.sha256
+.env
+.env.*
+*.log
+*.tsbuildinfo
+docker-compose*.yml
+Dockerfile
+.dockerignore

@@ -29,12 +29,16 @@ docker compose up --build # todo el sistema; requiere cargar antes la imagen del
 
 Antes de cada commit: `npm run lint && npm run build && npm run test:unit`.
 
+Las pruebas corren con Vitest (NestJS 12 es solo ESM; Jest no se usa): `vi.fn()`, imports explícitos desde `vitest` y un proyecto por tipo en `vitest.config.ts`. Ubicación según el tipo: unitarias junto al código (`src/**/*.spec.ts`), integración en `test/integration/*.int-spec.ts`, servicio en `test/service/*.api-spec.ts`, E2E en `test/e2e/*.e2e-spec.ts` y concurrencia en `test/concurrency/*.concurrency-spec.ts`. Los imports relativos terminan en `.js`.
+
 ## Arquitectura
 
 Monolito modular desplegado como dos procesos desde la misma imagen: la API (`src/main.ts`) y el worker (`src/worker.ts`). PostgreSQL es la única fuente de verdad. Fase 1: el worker consume la tabla `outbox` directamente desde Postgres, detrás de la interfaz `ConfirmationQueue`. Fase 2 (opcional, solo si el núcleo está terminado): un relay publica el outbox en RabbitMQ y el worker consume de ahí, detrás de la misma interfaz.
 
 ```
-src/config/        variables de entorno validadas al arrancar
+src/config/        variables de entorno validadas al arrancar (config.ts)
+src/logging/       logs JSON con nestjs-pino y x-request-id
+src/health/        /health/live y /health/ready
 src/database/      pool, withTransaction y migrador (corre al arrancar la API)
 src/promotions/    crear promoción (inserta N filas en slots)
 src/provider/      cliente HTTP y clasificación de respuestas (provider-outcome.ts)

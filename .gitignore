@@ -64,3 +64,9 @@ diseno.md
 *.tar
 *.tar.sha256
 provider/PROVIDER_README.md
+
+# Credenciales
+.env.*
+!.env.example
+*.pem
+*.key

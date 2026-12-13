@@ -1,0 +1,70 @@
+# Sistema completo: docker compose up --build
+# Requiere cargar antes la imagen del proveedor: docker load -i provider/provider-image.tar
+include:
+  # Archivo del sandbox, sin modificar. Aporta el servicio "provider" (http://provider:9000).
+  - provider/docker-compose.yml
+
+x-app-env: &app-env
+  # Credenciales solo para el entorno local de compose.
+  DATABASE_URL: postgres://cupos:cupos@postgres:5432/cupos
+  PROVIDER_URL: http://provider:9000
+  PROVIDER_TIMEOUT_MS: ${PROVIDER_TIMEOUT_MS:-10000}
+  QUARANTINE_MINUTES: ${QUARANTINE_MINUTES:-10}
+  WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-20}
+  WORKER_POLL_MS: ${WORKER_POLL_MS:-300}
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: cupos
+      POSTGRES_PASSWORD: cupos
+      POSTGRES_DB: cupos
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cupos -d cupos"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  api:
+    build: .
+    image: cupos-backend:local
+    command: ["node", "dist/main.js"]
+    environment:
+      <<: *app-env
+      PORT: 3000
+    ports:
+      - "3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      provider:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/health/ready"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    restart: unless-stopped
+
+  worker:
+    # Misma imagen que la API, otro punto de entrada.
+    build: .
+    image: cupos-backend:local
+    command: ["node", "dist/worker.js"]
+    environment:
+      <<: *app-env
+    depends_on:
+      api:
+        condition: service_healthy
+      provider:
+        condition: service_started
+    restart: unless-stopped
+
+volumes:
+  pgdata:
