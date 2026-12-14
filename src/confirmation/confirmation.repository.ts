@@ -1,4 +1,5 @@
 import type { Pool } from 'pg';
+import { CONFIRM_CLAIM_MESSAGE } from '../claims/outbox.js';
 import { withTransaction } from '../database/transaction.js';
 import type { ProviderCallResult } from '../provider/provider.client.js';
 import type { LastAttempt } from './next-step.js';
@@ -114,6 +115,60 @@ export class ConfirmationRepository {
       );
       return true;
     });
+  }
+
+  /**
+   * Red de seguridad: reencola los PENDING sin actividad desde hace más de staleMs y
+   * sin mensaje vivo en el outbox (por ejemplo, si un mensaje se perdiera).
+   * No reencola los marcados para revisión (400 del proveedor) ni los que tienen una
+   * concesión vigente. "Actividad" es claims.updated_at: el trigger lo mueve en cada
+   * concesión, intento registrado y cambio de estado, y aquí también, para que el mismo
+   * reclamo no se reencole en el ciclo siguiente.
+   * Un duplicado por una carrera entre dos schedulers es inofensivo: la concesión
+   * (invariante 5) deja una sola llamada al proveedor.
+   *
+   * @returns los reclamos reencolados.
+   */
+  async requeueStalePending(
+    staleMs: number,
+    limit = 100,
+  ): Promise<{ claimId: string; promotionId: string }[]> {
+    const { rows } = await this.pool.query<{
+      claim_id: string;
+      promotion_id: string;
+    }>(
+      `WITH stale AS (
+         SELECT c.id
+           FROM claims c
+          WHERE c.status = 'PENDING'
+            AND NOT c.needs_review
+            AND c.updated_at < now() - make_interval(secs => $1::double precision / 1000)
+            AND (c.processing_until IS NULL OR c.processing_until < now())
+            AND NOT EXISTS (
+              SELECT 1 FROM outbox o
+               WHERE o.claim_id = c.id
+                 AND o.processed_at IS NULL
+                 AND o.dead_lettered_at IS NULL)
+          ORDER BY c.updated_at
+          LIMIT $2
+          FOR UPDATE OF c SKIP LOCKED
+       ), touched AS (
+         UPDATE claims c SET updated_at = now()
+           FROM stale s
+          WHERE c.id = s.id AND c.status = 'PENDING'
+         RETURNING c.id, c.user_id, c.promotion_id
+       )
+       INSERT INTO outbox (claim_id, type, payload)
+       SELECT id, $3, jsonb_build_object(
+                'claim_id', id, 'user_id', user_id, 'promotion_id', promotion_id)
+         FROM touched
+       RETURNING claim_id, payload->>'promotion_id' AS promotion_id`,
+      [staleMs, limit, CONFIRM_CLAIM_MESSAGE],
+    );
+    return rows.map((row) => ({
+      claimId: row.claim_id,
+      promotionId: row.promotion_id,
+    }));
   }
 
   /** 400 del proveedor: error nuestro. El reclamo sigue PENDING, marcado para revisión. */

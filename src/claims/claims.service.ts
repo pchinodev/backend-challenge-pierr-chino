@@ -8,8 +8,9 @@ import type { Pool } from 'pg';
 import { PG_POOL } from '../database/database.module.js';
 import { withTransaction } from '../database/transaction.js';
 import type { ClaimResponseDto, ClaimStatus } from './dto/claim.dto.js';
+import { enqueueConfirmation } from './outbox.js';
 
-export const CONFIRM_CLAIM_MESSAGE = 'ConfirmClaim';
+export { CONFIRM_CLAIM_MESSAGE } from './outbox.js';
 
 export interface ClaimResult {
   /** true si el reclamo se creó en esta llamada (202); false si ya existía (200). */
@@ -77,12 +78,7 @@ export class ClaimsService {
           WHERE id = $1 AND status = 'WAITLISTED'`,
         [claimId],
       );
-      await client.query(
-        `INSERT INTO outbox (claim_id, type, payload)
-         VALUES ($1, $2, jsonb_build_object(
-           'claim_id', $1::uuid, 'user_id', $3::text, 'promotion_id', $4::uuid))`,
-        [claimId, CONFIRM_CLAIM_MESSAGE, userId, promotionId],
-      );
+      await enqueueConfirmation(client, { claimId, userId, promotionId });
       return { claim_id: claimId, status: 'PENDING' as const };
     });
 

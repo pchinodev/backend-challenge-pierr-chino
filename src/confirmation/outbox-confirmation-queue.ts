@@ -1,5 +1,5 @@
 import type { Pool } from 'pg';
-import { CONFIRM_CLAIM_MESSAGE } from '../claims/claims.service.js';
+import { CONFIRM_CLAIM_MESSAGE } from '../claims/outbox.js';
 import type {
   ConfirmationMessage,
   ConfirmationQueue,

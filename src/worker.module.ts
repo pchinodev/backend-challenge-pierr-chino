@@ -5,6 +5,7 @@ import { ConfigModule } from './config/config.module.js';
 import { DatabaseModule } from './database/database.module.js';
 import { LoggingModule } from './logging/logging.module.js';
 import { ProviderModule } from './provider/provider.module.js';
+import { SchedulerModule } from './scheduler/scheduler.module.js';
 
 /** Módulo raíz del proceso worker (sin servidor HTTP). */
 @Module({})
@@ -18,6 +19,7 @@ export class WorkerModule {
         DatabaseModule,
         ProviderModule,
         ConfirmationModule,
+        SchedulerModule,
       ],
     };
   }
