@@ -131,7 +131,7 @@ Probamos la API por HTTP como la vería un cliente: la app NestJS arranca en mem
 | ST-06 | CU-05 | Promoción inexistente o fuera de vigencia | 1. Reclamar en un id que no existe. 2. Reclamar en una promoción vencida. | 404 y 409, sin crear reclamos |
 | ST-07 | CU-07 | Consultar reclamo | 1. `GET /claims/{id}` existente. 2. `GET /claims/{id}` inexistente. | 200 con el estado; 404 |
 | ST-08 | CU-08 | Reporte | 1. Sembrar estados. 2. `GET /promotions/{id}/report`. | 200; conteos correctos y esquema válido |
-| ST-09 | — | Documentación OpenAPI | 1. `GET /docs-json`. 2. Validar con swagger-cli. 3. Revisar que cada operación tenga ejemplo. | Documento válido y con ejemplos, como pide el reto |
+| ST-09 | — | Documentación OpenAPI | 1. `GET /docs/openapi.json`. 2. Validar con swagger-parser (el motor de swagger-cli). 3. Revisar que cada operación tenga ejemplo en parámetros, cuerpo y respuestas. | Documento válido y con ejemplos, como pide el reto |
 | ST-10 | CU-09, CU-10 | Contrato con el proveedor | 1. Capturar las llamadas que hace nuestro cliente. 2. Validarlas contra `api_provider.yaml`. 3. Pasar respuestas de ejemplo del mismo archivo al clasificador. | Peticiones conformes al contrato; cada respuesta documentada se clasifica |
 | ST-11 | — | Métricas | 1. Hacer 3 reclamos. 2. `GET /metrics`. | Formato Prometheus válido; `claims_total` refleja los 3 reclamos y existe el histograma de latencia |
 | ST-12 | — | Health checks | 1. `GET /health/ready` con todo arriba. 2. Detener RabbitMQ y repetir. 3. `GET /health/live`. | 200; luego 503 indicando RabbitMQ; `live` sigue en 200 |
