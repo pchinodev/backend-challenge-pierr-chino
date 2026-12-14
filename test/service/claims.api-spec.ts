@@ -190,4 +190,57 @@ describe('POST /promotions/{id}/claims (servicio)', () => {
       (res.body as { errors: { field: string }[] }).errors.map((e) => e.field),
     ).toContain(campo);
   });
+
+  const getClaim = (claimId: string) => http().get(`/claims/${claimId}`);
+
+  it('ST-07: consultar un reclamo existente responde 200 con su estado actual', async () => {
+    const promotionId = await createPromotion(1);
+    const pending = (await claim(promotionId, { user_id: 'st07-a' }))
+      .body as ClaimBody;
+    const waitlisted = (await claim(promotionId, { user_id: 'st07-b' }))
+      .body as ClaimBody;
+
+    for (const expected of [pending, waitlisted]) {
+      const res = await getClaim(expected.claim_id);
+      expect(res.status).toBe(200);
+      expectToMatchOpenApi(doc, '/claims/{id}', 'get', 200, res.body);
+      expect(res.body).toEqual(expected);
+    }
+
+    // Refleja los cambios posteriores del worker.
+    await db.pool.query(
+      `UPDATE claims SET status = 'CONFIRMED' WHERE id = $1`,
+      [pending.claim_id],
+    );
+    await db.pool.query(
+      `UPDATE slots SET status = 'CONFIRMED' WHERE claim_id = $1`,
+      [pending.claim_id],
+    );
+    const res = await getClaim(pending.claim_id);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      claim_id: pending.claim_id,
+      status: 'CONFIRMED',
+    });
+  });
+
+  it('ST-07: un reclamo inexistente responde 404', async () => {
+    const res = await getClaim('00000000-0000-4000-8000-000000000000');
+
+    expect(res.status).toBe(404);
+    expectToMatchOpenApi(doc, '/claims/{id}', 'get', 404, res.body);
+    expect(res.body).toEqual({
+      statusCode: 404,
+      error: 'Not Found',
+      message: 'Reclamo no encontrado',
+    });
+  });
+
+  it('ST-07: un id que no es UUID responde 404', async () => {
+    const res = await getClaim('no-es-un-uuid');
+
+    expect(res.status).toBe(404);
+    expectToMatchOpenApi(doc, '/claims/{id}', 'get', 404, res.body);
+    expect(res.body).toMatchObject({ message: 'Reclamo no encontrado' });
+  });
 });

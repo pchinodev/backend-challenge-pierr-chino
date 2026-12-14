@@ -1,10 +1,9 @@
 import {
   Body,
   Controller,
+  Get,
   HttpStatus,
-  NotFoundException,
   Param,
-  ParseUUIDPipe,
   Post,
   Res,
 } from '@nestjs/common';
@@ -21,6 +20,7 @@ import {
   ApiTags,
   getSchemaPath,
 } from '@nestjs/swagger';
+import { uuidOr404 } from '../common/uuid-param.js';
 import { ValidationErrorDto } from '../promotions/dto/promotion.dto.js';
 import { ClaimsService } from './claims.service.js';
 import { ApiErrorDto, ClaimResponseDto } from './dto/claim.dto.js';
@@ -33,25 +33,13 @@ interface StatusResponse {
 
 const EXAMPLE_CLAIM_ID = '3b9d6c1e-2f4a-4e8b-9a7c-5d1e0f2a6b84';
 
-/** Un id que no es UUID no puede ser una promoción: se responde 404. */
-function promotionIdPipe(): ParseUUIDPipe {
-  return new ParseUUIDPipe({
-    exceptionFactory: () =>
-      new NotFoundException({
-        statusCode: 404,
-        error: 'Not Found',
-        message: 'Promoción no encontrada',
-      }),
-  });
-}
-
 @ApiTags('reclamos')
 @ApiExtraModels(ClaimResponseDto, ApiErrorDto, ValidationErrorDto)
-@Controller('promotions')
+@Controller()
 export class ClaimsController {
   constructor(private readonly claims: ClaimsService) {}
 
-  @Post(':id/claims')
+  @Post('promotions/:id/claims')
   @ApiOperation({
     summary: 'Reclamar un cupo',
     description:
@@ -175,12 +163,75 @@ export class ClaimsController {
     },
   })
   async create(
-    @Param('id', promotionIdPipe()) promotionId: string,
+    @Param('id', uuidOr404('Promoción no encontrada')) promotionId: string,
     @Body() body: CreateClaimDto,
     @Res({ passthrough: true }) res: StatusResponse,
   ): Promise<ClaimResponseDto> {
     const result = await this.claims.claim(promotionId, body.user_id);
     res.status(result.created ? HttpStatus.ACCEPTED : HttpStatus.OK);
     return result.claim;
+  }
+
+  @Get('claims/:id')
+  @ApiOperation({
+    summary: 'Consultar un reclamo',
+    description:
+      'Devuelve el estado actual del reclamo: PENDING (tiene un cupo y espera la confirmación del proveedor), ' +
+      'CONFIRMED, WAITLISTED (en lista de espera) o FAILED (definitivo: rechazado por el proveedor o vencida la promoción).',
+  })
+  @ApiParam({
+    name: 'id',
+    description: 'Id del reclamo (claim_id), el que devolvió el reclamo.',
+    format: 'uuid',
+    example: EXAMPLE_CLAIM_ID,
+  })
+  @ApiOkResponse({
+    description: 'Estado actual del reclamo',
+    content: {
+      'application/json': {
+        schema: { $ref: getSchemaPath(ClaimResponseDto) },
+        examples: {
+          pendiente: {
+            summary: 'Esperando la confirmación del proveedor',
+            value: { claim_id: EXAMPLE_CLAIM_ID, status: 'PENDING' },
+          },
+          confirmado: {
+            summary: 'Confirmado por el proveedor',
+            value: { claim_id: EXAMPLE_CLAIM_ID, status: 'CONFIRMED' },
+          },
+          en_espera: {
+            summary: 'En lista de espera',
+            value: { claim_id: EXAMPLE_CLAIM_ID, status: 'WAITLISTED' },
+          },
+          fallido: {
+            summary: 'Rechazado o vencido: estado definitivo',
+            value: { claim_id: EXAMPLE_CLAIM_ID, status: 'FAILED' },
+          },
+        },
+      },
+    },
+  })
+  @ApiNotFoundResponse({
+    description: 'El reclamo no existe (o el id no es un UUID)',
+    content: {
+      'application/json': {
+        schema: { $ref: getSchemaPath(ApiErrorDto) },
+        examples: {
+          no_existe: {
+            summary: 'Reclamo no encontrado',
+            value: {
+              statusCode: 404,
+              error: 'Not Found',
+              message: 'Reclamo no encontrado',
+            },
+          },
+        },
+      },
+    },
+  })
+  findOne(
+    @Param('id', uuidOr404('Reclamo no encontrado')) claimId: string,
+  ): Promise<ClaimResponseDto> {
+    return this.claims.findById(claimId);
   }
 }

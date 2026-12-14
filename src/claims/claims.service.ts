@@ -90,6 +90,17 @@ export class ClaimsService {
     throw notActive();
   }
 
+  /** Estado actual de un reclamo (CU-07). Lanza 404 si no existe. */
+  async findById(claimId: string): Promise<ClaimResponseDto> {
+    const { rows } = await this.pool.query<ClaimRow>(
+      'SELECT id, status FROM claims WHERE id = $1',
+      [claimId],
+    );
+    const row = rows[0];
+    if (!row) throw claimNotFound();
+    return { claim_id: row.id, status: row.status };
+  }
+
   /** Paso (a): el reclamo existente de la persona, o undefined. Lanza 409 si está FAILED. */
   private async findExisting(
     promotionId: string,
@@ -123,6 +134,14 @@ export class ClaimsService {
     }
     if (!row.active) throw notActive();
   }
+}
+
+export function claimNotFound(): NotFoundException {
+  return new NotFoundException({
+    statusCode: 404,
+    error: 'Not Found',
+    message: 'Reclamo no encontrado',
+  });
 }
 
 function notActive(): ConflictException {
