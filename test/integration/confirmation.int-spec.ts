@@ -12,6 +12,7 @@ import { OutboxConfirmationQueue } from '../../src/confirmation/outbox-confirmat
 import { runMigrations } from '../../src/database/migrator.js';
 import { PromotionsService } from '../../src/promotions/promotions.service.js';
 import { ProviderClient } from '../../src/provider/provider.client.js';
+import { createPromotionScheduler } from '../../src/scheduler/scheduler.module.js';
 import { startPostgres } from '../support/postgres.js';
 
 const PROVIDER = 'http://provider.test';
@@ -454,7 +455,7 @@ describe('Worker de confirmación (integración)', () => {
     ]);
   });
 
-  it('IT-32: un 400 aparta el mensaje y marca el reclamo para revisión, sin FAILED', async () => {
+  it('IT-32: un 400 aparta el mensaje y marca el reclamo para revisión, sin FAILED ni reencolado', async () => {
     const { promotionId, claimId } = await onePendingClaim();
     provider()
       .post('/v1/confirmations', forClaim(claimId))
@@ -478,5 +479,13 @@ describe('Worker de confirmación (integración)', () => {
     await sleep(50);
     expect(await worker.tick()).toBe(0);
     expect(await attemptsOf(claimId)).toHaveLength(1);
+
+    // El scheduler no lo reencola, aunque se considere atascado desde ya.
+    const scheduler = createPromotionScheduler(db.pool, testConfig(), {
+      stalePendingMs: 0,
+    });
+    await scheduler.runCycle();
+    expect(await messagesOf(claimId)).toHaveLength(1);
+    expect((await claimState(claimId))?.status).toBe('PENDING');
   });
 });
