@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/app.setup.js';
 import { loadConfig } from '../../src/config/config.js';
+import { ConfirmationRepository } from '../../src/confirmation/confirmation.repository.js';
 import { runMigrations } from '../../src/database/migrator.js';
 import { buildOpenApiDocument } from '../../src/swagger.js';
 import { expectToMatchOpenApi } from '../support/openapi.js';
@@ -138,5 +139,77 @@ describe('POST /promotions (servicio)', () => {
       'SELECT count(*)::int AS count FROM promotions',
     );
     expect(after.rows[0]?.count).toBe(before.rows[0]?.count);
+  });
+
+  const REPORT = '/promotions/{id}/report';
+  const http = () => request(app.getHttpServer() as App);
+  const getReport = (promotionId: string) =>
+    http().get(`/promotions/${promotionId}/report`);
+
+  /** Promoción vigente creada por la API. */
+  async function activePromotion(totalSlots: number): Promise<string> {
+    const now = Date.now();
+    const res = await post({
+      name: 'ST reporte',
+      total_slots: totalSlots,
+      starts_at: new Date(now - 3_600_000).toISOString(),
+      ends_at: new Date(now + 3_600_000).toISOString(),
+    });
+    expect(res.status).toBe(201);
+    return (res.body as { id: string }).id;
+  }
+
+  async function claimAs(promotionId: string, userId: string): Promise<string> {
+    const res = await http()
+      .post(`/promotions/${promotionId}/claims`)
+      .send({ user_id: userId });
+    expect(res.status).toBe(202);
+    return (res.body as { claim_id: string }).claim_id;
+  }
+
+  it('ST-08: el reporte responde 200 con los conteos correctos y conforme al esquema', async () => {
+    const promotionId = await activePromotion(3);
+    const u1 = await claimAs(promotionId, 'st08-u1');
+    const u2 = await claimAs(promotionId, 'st08-u2');
+    await claimAs(promotionId, 'st08-u3');
+    await claimAs(promotionId, 'st08-u4');
+    await claimAs(promotionId, 'st08-u5');
+    // u1 confirmado y u2 rechazado (su cupo a cuarentena), como lo hace el worker.
+    const confirmations = new ConfirmationRepository(db.pool);
+    expect(await confirmations.confirm(u1)).toBe(true);
+    expect(await confirmations.reject(u2, 10)).toBe(true);
+
+    const res = await getReport(promotionId);
+
+    expect(res.status).toBe(200);
+    expectToMatchOpenApi(doc, REPORT, 'get', 200, res.body);
+    expect(res.body).toEqual({
+      promotion_id: promotionId,
+      total_slots: 3,
+      confirmed: 1,
+      pending: 1,
+      waitlisted: 2,
+      failed: 1,
+      quarantined_slots: 1,
+    });
+  });
+
+  it('ST-08: una promoción inexistente responde 404', async () => {
+    const res = await getReport('00000000-0000-4000-8000-000000000000');
+
+    expect(res.status).toBe(404);
+    expectToMatchOpenApi(doc, REPORT, 'get', 404, res.body);
+    expect(res.body).toEqual({
+      statusCode: 404,
+      error: 'Not Found',
+      message: 'Promoción no encontrada',
+    });
+  });
+
+  it('ST-08: un id que no es UUID responde 404', async () => {
+    const res = await getReport('no-es-un-uuid');
+
+    expect(res.status).toBe(404);
+    expectToMatchOpenApi(doc, REPORT, 'get', 404, res.body);
   });
 });

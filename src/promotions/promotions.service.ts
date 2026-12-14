@@ -1,8 +1,9 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { Pool } from 'pg';
 import { PG_POOL } from '../database/database.module.js';
 import { withTransaction } from '../database/transaction.js';
 import type { CreatePromotionDto } from './dto/create-promotion.dto.js';
+import type { PromotionReportDto } from './dto/promotion-report.dto.js';
 import type { PromotionDto } from './dto/promotion.dto.js';
 
 interface PromotionRow {
@@ -55,4 +56,41 @@ export class PromotionsService {
       created_at: row.created_at.toISOString(),
     };
   }
+
+  /**
+   * Reporte de la promoción (CU-08). Una sola sentencia: todos los conteos salen de
+   * la misma foto de la base. Los reclamos reasignados tras una cuarentena están
+   * PENDING, así que cuentan en pending. Lanza 404 si la promoción no existe.
+   */
+  async report(promotionId: string): Promise<PromotionReportDto> {
+    const { rows } = await this.pool.query<PromotionReportDto>(
+      `SELECT p.id AS promotion_id,
+              p.total_slots,
+              c.confirmed, c.pending, c.waitlisted, c.failed,
+              s.quarantined_slots
+         FROM promotions p
+        CROSS JOIN LATERAL (
+          SELECT count(*) FILTER (WHERE status = 'CONFIRMED')::int  AS confirmed,
+                 count(*) FILTER (WHERE status = 'PENDING')::int    AS pending,
+                 count(*) FILTER (WHERE status = 'WAITLISTED')::int AS waitlisted,
+                 count(*) FILTER (WHERE status = 'FAILED')::int     AS failed
+            FROM claims WHERE promotion_id = p.id) c
+        CROSS JOIN LATERAL (
+          SELECT count(*)::int AS quarantined_slots
+            FROM slots WHERE promotion_id = p.id AND status = 'QUARANTINE') s
+        WHERE p.id = $1`,
+      [promotionId],
+    );
+    const report = rows[0];
+    if (!report) throw promotionNotFound();
+    return report;
+  }
+}
+
+export function promotionNotFound(): NotFoundException {
+  return new NotFoundException({
+    statusCode: 404,
+    error: 'Not Found',
+    message: 'Promoción no encontrada',
+  });
 }
