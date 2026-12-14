@@ -18,6 +18,7 @@
     "test:int": "vitest run --project integration --passWithNoTests",
     "test:api": "vitest run --project service --passWithNoTests",
     "test:e2e": "vitest run --project e2e --passWithNoTests",
+    "test:e2e:fake": "vitest run --project e2e-fake",
     "test:concurrency": "vitest run --project concurrency --passWithNoTests"
   },
   "dependencies": {

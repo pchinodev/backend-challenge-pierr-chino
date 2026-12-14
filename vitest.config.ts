@@ -27,10 +27,22 @@ export default defineConfig({
         },
       },
       {
+        // Contra el sistema levantado con docker-compose.test.yml y el sandbox real.
         test: {
           name: 'e2e',
-          include: ['test/e2e/**/*.e2e-spec.ts'],
-          testTimeout: 60_000,
+          include: ['test/e2e/*.e2e-spec.ts'],
+          testTimeout: 120_000,
+          hookTimeout: 60_000,
+          fileParallelism: false,
+        },
+      },
+      {
+        // FT-03: el mismo sistema, con el worker apuntando al proveedor falso.
+        test: {
+          name: 'e2e-fake',
+          include: ['test/e2e/fake-provider/*.e2e-spec.ts'],
+          testTimeout: 120_000,
+          hookTimeout: 60_000,
           fileParallelism: false,
         },
       },

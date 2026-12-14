@@ -34,7 +34,7 @@ Cada tipo de prueba tiene su propio comando, para correrlos por separado en loca
 | Performance (PT) | k6 en un contenedor | `docker compose --profile perf run --rm k6 run /scripts/peak.js` | `docker compose` arriba | Solo manual |
 | Regresión (RT) | GitHub Actions | Se dispara solo | — | Siempre |
 
-**Override de pruebas** (`docker-compose.test.yml`): acorta la cuarentena con `QUARANTINE_MINUTES=0.1` (6 s), baja el intervalo del scheduler a 1 s, acorta las demoras de reintento de RabbitMQ con RETRY\_DELAYS\_MS y expone Postgres para las verificaciones por SQL. Se usa así:
+**Override de pruebas** (`docker-compose.test.yml`): acorta la cuarentena con `QUARANTINE_MINUTES=0.1` (6 s), baja el intervalo del scheduler a 1 s, acorta las demoras de reintento (en la fase 1, sin RabbitMQ, con `WORKER_RETRY_MAX_MS=5000`; con RabbitMQ, con RETRY\_DELAYS\_MS) y expone Postgres para las verificaciones por SQL. Se usa así:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.test.yml up -d --build
@@ -147,13 +147,20 @@ Probamos el sistema completo tal como se entrega: backend, Postgres y el proveed
 | FT-01 | CU-01, CU-02, CU-07, CU-09 | Flujo feliz | 1. Crear promoción de 3 cupos. 2. Reclamar con u1, u2 y u3. 3. Consultar cada reclamo hasta estado final. | Respuestas inmediatas en PENDING; terminan en CONFIRMED o FAILED según el proveedor, nunca más de 3 ocupados |
 | FT-02 | CU-03 | Lista de espera | 1. Promoción de 1 cupo. 2. Reclamar con u1 y u2. | u1 PENDING; u2 WAITLISTED |
 | FT-03 | CU-10, CU-12 | Rechazo, cuarentena y reasignación | 1. Promoción de 1 cupo. 2. u1 reclama y el proveedor lo rechaza. 3. u2 reclama y queda en espera. 4. Ver el reporte. 5. Esperar 6 s. | Reporte con 1 en cuarentena; luego u2 pasa a PENDING sin volver a reclamar |
-| FT-04 | CU-15, CU-05 | Vencimiento | 1. Promoción de 1 cupo con vigencia de 20 s. 2. u1 y u2 reclaman. 3. Esperar al vencimiento. 4. u3 intenta reclamar. | u2 pasa a FAILED; u1 sigue hasta estado final; u3 recibe 409 |
+| FT-04 | CU-15, CU-05 | Vencimiento | 1. Promoción de 1 cupo con vigencia de 5 s (con 20 s, un rechazo de u1 más los 6 s de cuarentena podría reasignar el cupo a u2 antes del vencimiento, según el azar del sandbox). 2. u1 y u2 reclaman. 3. Esperar al vencimiento. 4. u3 intenta reclamar. | u2 pasa a FAILED; u1 sigue hasta estado final; u3 recibe 409 |
 | FT-05 | CU-11 | Proveedor detenido | 1. `docker compose stop provider`. 2. u1 reclama. 3. Esperar 10 s. 4. `docker compose start provider`. | u1 sigue PENDING mientras el proveedor está caído; al volver, llega a estado final |
 | FT-06 | CU-16 | Reinicio del backend | 1. Promoción de 5 cupos y 20 reclamos. 2. `docker compose restart api worker` a mitad del proceso. 3. Esperar estados finales. | Ningún reclamo perdido; cupos ocupados ≤ 5 |
 | FT-07 | — | Arranque desde cero | 1. Clonar el repo en una carpeta limpia. 2. Cargar la imagen del proveedor. 3. `docker compose up`. 4. Llamar al healthcheck y a `/docs`. | Todo arriba sin configuración extra, como exige el reto |
 | FT-08 | CU-02, CU-11 | RabbitMQ detenido | 1. `docker compose stop rabbitmq`. 2. u1 y u2 reclaman. 3. Esperar 10 s. 4. `docker compose start rabbitmq`. | Los reclamos se aceptan en menos de 1 s aunque RabbitMQ esté caído; al volver, llegan a estado final |
 
-FT-03 necesita forzar un rechazo del proveedor. Cómo hacerlo depende del sandbox (ver la sección de riesgos).
+FT-03 necesita forzar un rechazo del proveedor. Probado a mano, el sandbox decide al azar (en 28 llamadas: rechazos, 503 y algunas sin respuesta en 20 s) y no hay forma de forzarlo: ni `user_id`, ni `promo_id`, ni headers cambian el resultado. Por eso FT-03 corre contra un proveedor falso determinista (`test/e2e/fake-provider/`), en el perfil `fake-provider` de `docker-compose.test.yml`: rechaza los `user_id` que empiezan con `reject`.
+
+```bash
+PROVIDER_URL=http://fake-provider:9000 docker compose -f docker-compose.yml -f docker-compose.test.yml --profile fake-provider up -d --build
+npm run test:e2e:fake
+```
+
+FT-07 automatiza las verificaciones sobre el sistema levantado (servicios arriba, health checks y Swagger); clonar en una carpeta limpia y cargar la imagen se hace a mano antes de la entrega.
 
 ## Casos de concurrencia y performance
 
@@ -261,7 +268,7 @@ El job `system` depende de poder cargar la imagen del proveedor en el runner; si
 
 Varios casos dependen de cómo se comporta el sandbox, y eso solo lo dirá su documentación.
 
-- [ ] **Forzar un rechazo en E2E (FT-03).** La documentación de la API no dice cómo elegir el resultado. Falta revisar `PROVIDER_README.md`. Si es aleatorio, añadimos un proveedor falso propio en un perfil de compose (`--profile fake-provider`) solo para ese caso, y dejamos FT-01 contra el sandbox real.
+- [x] **Forzar un rechazo en E2E (FT-03).** Ni la documentación ni `PROVIDER_README.md` lo permiten y, probado a mano, el resultado es aleatorio. Resuelto con un proveedor falso en el perfil `fake-provider`, solo para FT-03; FT-01 y el resto corren contra el sandbox real.
 - [x] **Idempotencia del `claim_ref`.** Resuelta: el proveedor responde 409 con el estado registrado y no crea otra confirmación. Cubierta por IT-29 a IT-31.
 - [x] **Códigos de error.** Resueltos: 200, 422, 409, 400, 404 y 503 están documentados y mapeados (UT-01 a UT-04, UT-12 y UT-13).
 - [ ] **Límites de tasa.** No están documentados. Se fija un `prefetch` prudente y se ajusta midiendo contra el sandbox.

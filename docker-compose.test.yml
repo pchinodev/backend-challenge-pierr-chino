@@ -1,0 +1,52 @@
+# Override de pruebas E2E y de concurrencia contra el sistema levantado.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.test.yml up -d --build
+#   npm run test:e2e
+#   docker compose -f docker-compose.yml -f docker-compose.test.yml down -v
+#
+# FT-03 usa un proveedor falso determinista (el sandbox rechaza al azar y no se puede
+# forzar). Se levanta con el perfil "fake-provider", apuntando el worker a él:
+#
+#   PROVIDER_URL=http://fake-provider:9000 docker compose -f docker-compose.yml \
+#     -f docker-compose.test.yml --profile fake-provider up -d --build
+#   npm run test:e2e:fake
+#
+# En ese modo no corran test:e2e: FT-05 y FT-09 detienen el sandbox real.
+
+x-test-env: &test-env
+  # Cuarentena de 6 s y scheduler cada 1 s, para no esperar 10 minutos.
+  QUARANTINE_MINUTES: "0.1"
+  SCHEDULER_INTERVAL_MS: "1000"
+  # Reintentos con tope de 5 s: al volver el proveedor, el reclamo avanza enseguida.
+  WORKER_RETRY_MAX_MS: "5000"
+  PROVIDER_URL: ${PROVIDER_URL:-http://provider:9000}
+
+services:
+  postgres:
+    # Expuesto solo en pruebas, para las verificaciones por SQL (CT-03 y CT-04).
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+
+  api:
+    environment: *test-env
+
+  worker:
+    environment: *test-env
+
+  fake-provider:
+    profiles: [fake-provider]
+    # La misma imagen base que el Dockerfile: Node 24 ejecuta el .ts sin compilar.
+    image: node:24-alpine3.24
+    command: ["node", "/app/fake-provider.ts"]
+    environment:
+      PORT: 9000
+      FAKE_PROVIDER_DELAY_MS: ${FAKE_PROVIDER_DELAY_MS:-300}
+    volumes:
+      - ./test/e2e/fake-provider/fake-provider.ts:/app/fake-provider.ts:ro
+    ports:
+      - "9100:9000"
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
