@@ -43,6 +43,7 @@ src/database/      pool, withTransaction y migrador (corre al arrancar la API)
 src/promotions/    crear promoción (inserta N filas en slots)
 src/provider/      cliente HTTP y clasificación de respuestas (provider-outcome.ts)
 src/confirmation/  ConfirmationQueue (puerto) y worker
+src/scheduler/     ciclo del worker (SCHEDULER_INTERVAL_MS): fin de cuarentena, barrido de vencimiento, reencolado de PENDING
 migrations/        SQL versionado; nunca editar una migración ya aplicada, crear una nueva
 ```
 
