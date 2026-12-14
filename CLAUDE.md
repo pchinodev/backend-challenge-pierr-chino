@@ -33,7 +33,7 @@ Las pruebas corren con Vitest (NestJS 12 es solo ESM; Jest no se usa): `vi.fn()`
 
 ## Arquitectura
 
-Monolito modular desplegado como dos procesos desde la misma imagen: la API (`src/main.ts`) y el worker (`src/worker.ts`). PostgreSQL es la única fuente de verdad. Fase 1: el worker consume la tabla `outbox` directamente desde Postgres, detrás de la interfaz `ConfirmationQueue`. Fase 2 (opcional, solo si el núcleo está terminado): un relay publica el outbox en RabbitMQ y el worker consume de ahí, detrás de la misma interfaz.
+Monolito modular desplegado como dos procesos desde la misma imagen: la API (`src/main.ts`, en `API_WORKERS` procesos con `node:cluster`; el supervisor está en `src/api-cluster.ts`) y el worker (`src/worker.ts`). PostgreSQL es la única fuente de verdad. Fase 1: el worker consume la tabla `outbox` directamente desde Postgres, detrás de la interfaz `ConfirmationQueue`. Fase 2 (opcional, solo si el núcleo está terminado): un relay publica el outbox en RabbitMQ y el worker consume de ahí, detrás de la misma interfaz.
 
 ```
 src/config/        variables de entorno validadas al arrancar (config.ts)
@@ -43,7 +43,7 @@ src/database/      pool, withTransaction y migrador (corre al arrancar la API)
 src/promotions/    crear promoción (inserta N filas en slots)
 src/provider/      cliente HTTP y clasificación de respuestas (provider-outcome.ts)
 src/confirmation/  ConfirmationQueue (puerto) y worker
-src/scheduler/     ciclo del worker (SCHEDULER_INTERVAL_MS): fin de cuarentena, barrido de vencimiento, reencolado de PENDING
+src/scheduler/     ciclo del worker (SCHEDULER_INTERVAL_MS): fin de cuarentena, cupos FREE con espera, barrido de vencimiento, reencolado de PENDING
 migrations/        SQL versionado; nunca editar una migración ya aplicada, crear una nueva
 ```
 

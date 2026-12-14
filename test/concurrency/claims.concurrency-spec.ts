@@ -3,11 +3,15 @@ import type { Server } from 'node:http';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { Agent, request } from 'undici';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { AppModule } from '../../src/app.module.js';
+import { ClaimsService } from '../../src/claims/claims.service.js';
 import { configureApp } from '../../src/app.setup.js';
 import { loadConfig } from '../../src/config/config.js';
+import { ConfirmationRepository } from '../../src/confirmation/confirmation.repository.js';
 import { runMigrations } from '../../src/database/migrator.js';
+import { createPromotionScheduler } from '../../src/scheduler/scheduler.module.js';
+import { expectInvariants } from '../support/invariants.js';
 import { startPostgres } from '../support/postgres.js';
 
 const HOUR = 3_600_000;
@@ -53,6 +57,11 @@ describe('Reclamos simultáneos (concurrencia)', () => {
       server.listen({ port: 0, host: '127.0.0.1', backlog: 4_096 }, resolve),
     );
     baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+
+  // Después de cada caso, la base entera cumple los invariantes de integridad.
+  afterEach(async () => {
+    await expectInvariants(db.pool);
   });
 
   afterAll(async () => {
@@ -207,5 +216,153 @@ describe('Reclamos simultáneos (concurrencia)', () => {
       [promotionId],
     );
     expect(outbox.rows[0]?.count).toBe(1);
+  });
+
+  /** Ráfaga simultánea de reclamos de usuarios distintos, midiendo los ocupados durante. */
+  async function burst(promotionId: string, prefix: string, count: number) {
+    const stopSampling = sampleOccupied(promotionId);
+    let responses: Awaited<ReturnType<typeof claim>>[];
+    let sampled: { max: number; samples: number };
+    try {
+      responses = await Promise.all(
+        Array.from({ length: count }, (_, i) =>
+          claim(promotionId, `${prefix}-${i}`),
+        ),
+      );
+    } finally {
+      sampled = await stopSampling();
+    }
+    return { responses, sampled };
+  }
+
+  it('CT-05: 5.000 usuarios distintos sobre 500 cupos: exactamente 500 ocupados', async () => {
+    const promotionId = await createPromotion(500);
+
+    const { responses, sampled } = await burst(promotionId, 'ct05', 5_000);
+
+    expect(responses.filter((r) => r.status !== 202)).toEqual([]);
+    expect(responses.filter((r) => r.body.status === 'PENDING')).toHaveLength(
+      500,
+    );
+    expect(sampled.max).toBeLessThanOrEqual(500);
+    expect(await occupiedSlots(promotionId)).toBe(500);
+    expect(await claimsByStatus(promotionId)).toEqual({
+      PENDING: 500,
+      WAITLISTED: 4_500,
+    });
+  });
+
+  it('CT-06: 100 usuarios por el último cupo: uno solo lo obtiene', async () => {
+    const promotionId = await createPromotion(1);
+
+    const { responses, sampled } = await burst(promotionId, 'ct06', 100);
+
+    expect(responses.filter((r) => r.status !== 202)).toEqual([]);
+    expect(responses.filter((r) => r.body.status === 'PENDING')).toHaveLength(
+      1,
+    );
+    expect(sampled.max).toBeLessThanOrEqual(1);
+    expect(await claimsByStatus(promotionId)).toEqual({
+      PENDING: 1,
+      WAITLISTED: 99,
+    });
+  });
+
+  describe('scheduler en paralelo', () => {
+    const config = loadConfig({ LOG_LEVEL: 'silent' });
+    const schedulers = (n: number) =>
+      Array.from({ length: n }, () =>
+        createPromotionScheduler(db.pool, config),
+      );
+
+    /**
+     * Promoción con `slots` cupos, todos PENDING, y `waiting` personas en espera.
+     * Rechaza los primeros `rejected` y deja su cuarentena ya vencida.
+     */
+    async function quarantinedWithWaitlist(
+      prefix: string,
+      slots: number,
+      waiting: number,
+      rejected: number,
+    ) {
+      const promotionId = await createPromotion(slots);
+      const service = new ClaimsService(db.pool);
+      const holders: string[] = [];
+      for (let i = 0; i < slots; i++) {
+        holders.push(
+          (await service.claim(promotionId, `${prefix}-h${i}`)).claim.claim_id,
+        );
+      }
+      const waitlist: string[] = [];
+      for (let i = 0; i < waiting; i++) {
+        waitlist.push(
+          (await service.claim(promotionId, `${prefix}-w${i}`)).claim.claim_id,
+        );
+      }
+      const confirmations = new ConfirmationRepository(db.pool);
+      for (const id of holders.slice(0, rejected)) {
+        expect(await confirmations.reject(id, 10)).toBe(true);
+      }
+      await db.pool.query(
+        `UPDATE slots SET quarantine_until = now() - interval '1 second'
+          WHERE promotion_id = $1 AND status = 'QUARANTINE'`,
+        [promotionId],
+      );
+      return { promotionId, waitlist };
+    }
+
+    async function statuses(ids: string[]): Promise<string[]> {
+      const { rows } = await db.pool.query<{ id: string; status: string }>(
+        'SELECT id, status FROM claims WHERE id = ANY($1::uuid[])',
+        [ids],
+      );
+      const byId = new Map(rows.map((r) => [r.id, r.status]));
+      return ids.map((id) => byId.get(id) ?? 'MISSING');
+    }
+
+    it('CT-07: cinco schedulers a la vez sobre la misma cuarentena: una sola reasignación', async () => {
+      const { promotionId, waitlist } = await quarantinedWithWaitlist(
+        'ct07',
+        1,
+        3,
+        1,
+      );
+
+      const results = await Promise.all(schedulers(5).map((s) => s.runCycle()));
+
+      expect(results.reduce((sum, r) => sum + r.reassigned, 0)).toBe(1);
+      expect(await statuses(waitlist)).toEqual([
+        'PENDING',
+        'WAITLISTED',
+        'WAITLISTED',
+      ]);
+      const { rows } = await db.pool.query<{ count: number }>(
+        `SELECT count(*)::int AS count FROM outbox WHERE claim_id = $1`,
+        [waitlist[0]],
+      );
+      expect(rows[0]?.count).toBe(1);
+      expect(await occupiedSlots(promotionId)).toBe(1);
+    });
+
+    it('CT-08: varias cuarentenas que terminan a la vez se reasignan en orden de llegada', async () => {
+      const { promotionId, waitlist } = await quarantinedWithWaitlist(
+        'ct08',
+        5,
+        5,
+        3,
+      );
+
+      await Promise.all(schedulers(3).map((s) => s.runCycle()));
+
+      // Los tres primeros en llegar reciben los tres cupos; los demás siguen esperando.
+      expect(await statuses(waitlist)).toEqual([
+        'PENDING',
+        'PENDING',
+        'PENDING',
+        'WAITLISTED',
+        'WAITLISTED',
+      ]);
+      expect(await occupiedSlots(promotionId)).toBe(5);
+    });
   });
 });

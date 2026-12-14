@@ -38,6 +38,9 @@ services:
     environment:
       <<: *app-env
       PORT: 3000
+      # Procesos de la API (node:cluster). Cada uno abre hasta 20 conexiones a Postgres:
+      # con el worker, 3 × 20 + 20 = 80, por debajo del max_connections de 100.
+      API_WORKERS: ${API_WORKERS:-3}
     ports:
       - "3000:3000"
     depends_on:

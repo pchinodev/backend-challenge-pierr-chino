@@ -16,6 +16,13 @@ export type ReleaseResult =
   /** Ya no estaba en cuarentena vencida: otro ciclo lo procesó. */
   | { kind: 'SKIPPED' };
 
+export interface FilledSlot {
+  promotionId: string;
+  slotId: string;
+  /** Reclamo que estaba a la cabeza de la lista y pasó a PENDING. */
+  claimId: string;
+}
+
 export interface ExpiredWaitlist {
   promotionId: string;
   /** Reclamos WAITLISTED que pasaron a FAILED. */
@@ -96,22 +103,64 @@ export class WaitlistRepository {
         return { kind: 'FREED' };
       }
 
-      await client.query(
-        `UPDATE slots SET status = 'HELD', claim_id = $2, quarantine_until = NULL
-          WHERE id = $1 AND status = 'QUARANTINE'`,
-        [slotId, head.id],
-      );
-      await client.query(
-        `UPDATE claims SET status = 'PENDING'
-          WHERE id = $1 AND status = 'WAITLISTED'`,
-        [head.id],
-      );
-      await enqueueConfirmation(client, {
-        claimId: head.id,
-        userId: head.user_id,
-        promotionId,
-      });
+      await assignSlot(client, slotId, 'QUARANTINE', head, promotionId);
       return { kind: 'REASSIGNED', claimId: head.id };
+    });
+  }
+
+  /**
+   * Cupos libres con gente esperando, en promociones vigentes. No debería pasar, pero
+   * puede: si una transacción de reclamo toma el último cupo FREE y luego hace rollback,
+   * otro reclamo que lo saltó con SKIP LOCKED ya quedó WAITLISTED y el cupo vuelve a
+   * FREE. Sin este paso, el próximo reclamo nuevo se lo llevaría saltándose la fila.
+   */
+  async promotionsWithFreeSlotsAndWaitlist(limit = 100): Promise<string[]> {
+    const { rows } = await this.pool.query<{ promotion_id: string }>(
+      `SELECT p.id AS promotion_id
+         FROM promotions p
+        WHERE now() < p.ends_at
+          AND EXISTS (SELECT 1 FROM slots s
+                       WHERE s.promotion_id = p.id AND s.status = 'FREE')
+          AND EXISTS (SELECT 1 FROM claims c
+                       WHERE c.promotion_id = p.id AND c.status = 'WAITLISTED')
+        LIMIT $1`,
+      [limit],
+    );
+    return rows.map((row) => row.promotion_id);
+  }
+
+  /**
+   * Da los cupos FREE de una promoción vigente a la lista de espera, en orden de
+   * llegada, con el mismo candado que la reasignación tras una cuarentena. La cabeza se
+   * toma sin SKIP LOCKED (invariante 4); el cupo libre, con SKIP LOCKED: cualquiera
+   * sirve, y uno bloqueado lo está tomando un reclamo en curso.
+   */
+  async fillFreeSlots(promotionId: string, limit = 100): Promise<FilledSlot[]> {
+    return withTransaction(this.pool, async (client) => {
+      await lockPromotion(client, promotionId);
+      const promotion = await client.query<{ active: boolean }>(
+        'SELECT now() < ends_at AS active FROM promotions WHERE id = $1',
+        [promotionId],
+      );
+      if (promotion.rows[0]?.active !== true) return [];
+
+      const filled: FilledSlot[] = [];
+      while (filled.length < limit) {
+        const head = await waitlistHead(client, promotionId);
+        if (!head) break;
+        const free = await client.query<{ id: string }>(
+          `SELECT id FROM slots
+            WHERE promotion_id = $1 AND status = 'FREE'
+            LIMIT 1
+            FOR UPDATE SKIP LOCKED`,
+          [promotionId],
+        );
+        const slotId = free.rows[0]?.id;
+        if (!slotId) break;
+        await assignSlot(client, slotId, 'FREE', head, promotionId);
+        filled.push({ promotionId, slotId, claimId: head.id });
+      }
+      return filled;
     });
   }
 
@@ -146,6 +195,40 @@ export class WaitlistRepository {
     }
     return result;
   }
+}
+
+/**
+ * Da el cupo al reclamo de la cabeza de la lista: cupo HELD, reclamo PENDING y su
+ * mensaje en outbox, en la transacción del llamador.
+ */
+async function assignSlot(
+  client: PoolClient,
+  slotId: string,
+  fromStatus: 'FREE' | 'QUARANTINE',
+  head: { id: string; user_id: string },
+  promotionId: string,
+): Promise<void> {
+  const slot = await client.query(
+    `UPDATE slots SET status = 'HELD', claim_id = $2, quarantine_until = NULL
+      WHERE id = $1 AND status = $3`,
+    [slotId, head.id, fromStatus],
+  );
+  const claim = await client.query(
+    `UPDATE claims SET status = 'PENDING'
+      WHERE id = $1 AND status = 'WAITLISTED'`,
+    [head.id],
+  );
+  // Ambas filas están bloqueadas por esta transacción: si no cambian, algo está mal.
+  if (slot.rowCount !== 1 || claim.rowCount !== 1) {
+    throw new Error(
+      `No se pudo asignar el cupo ${slotId} al reclamo ${head.id}`,
+    );
+  }
+  await enqueueConfirmation(client, {
+    claimId: head.id,
+    userId: head.user_id,
+    promotionId,
+  });
 }
 
 /** Serializa los cambios de la lista de espera de una promoción hasta el fin de la transacción. */

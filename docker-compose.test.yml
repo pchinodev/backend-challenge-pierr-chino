@@ -50,3 +50,20 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+
+  # PT-01: 300 req/s durante 2 min con k6. Solo con --profile perf:
+  #   docker compose -f docker-compose.yml -f docker-compose.test.yml --profile perf run --rm k6
+  k6:
+    profiles: [perf]
+    image: grafana/k6:1.4.2
+    command: ["run", "/scripts/peak.js"]
+    environment:
+      BASE_URL: http://api:3000
+      RATE: ${PERF_RATE:-300}
+      DURATION: ${PERF_DURATION:-2m}
+      SLOTS: ${PERF_SLOTS:-500}
+    volumes:
+      - ./test/perf:/scripts:ro
+    depends_on:
+      api:
+        condition: service_healthy

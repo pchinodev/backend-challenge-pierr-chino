@@ -21,6 +21,17 @@ function fakes() {
       } as const;
       return Promise.resolve(results[slotId as '1' | '2' | '3']);
     }),
+    promotionsWithFreeSlotsAndWaitlist: vi.fn(() => {
+      calls.push('promotionsWithFreeSlotsAndWaitlist');
+      return Promise.resolve(['p5']);
+    }),
+    fillFreeSlots: vi.fn((promotionId: string) => {
+      calls.push(`fill:${promotionId}`);
+      return Promise.resolve([
+        { promotionId, slotId: '8', claimId: 'c8' },
+        { promotionId, slotId: '9', claimId: 'c9' },
+      ]);
+    }),
     expireWaitlists: vi.fn(() => {
       calls.push('expireWaitlists');
       return Promise.resolve([
@@ -43,7 +54,7 @@ describe('PromotionScheduler', () => {
     vi.useRealTimers();
   });
 
-  it('un ciclo: fin de cuarentena, luego vencimiento y luego reencolado, con sus conteos', async () => {
+  it('un ciclo: fin de cuarentena, cupos libres con espera, vencimiento y reencolado, con sus conteos', async () => {
     const { calls, waitlist, confirmations } = fakes();
     const scheduler = new PromotionScheduler(waitlist, confirmations, {
       intervalMs: 1_000,
@@ -53,6 +64,7 @@ describe('PromotionScheduler', () => {
     await expect(scheduler.runCycle()).resolves.toEqual({
       reassigned: 1,
       freed: 1,
+      filled: 2,
       expired: 3,
       requeued: 1,
     });
@@ -61,6 +73,8 @@ describe('PromotionScheduler', () => {
       'release:1',
       'release:2',
       'release:3',
+      'promotionsWithFreeSlotsAndWaitlist',
+      'fill:p5',
       'expireWaitlists',
       'requeue:300000',
     ]);

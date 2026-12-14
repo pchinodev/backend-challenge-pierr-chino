@@ -4,6 +4,7 @@ import {
   claimNow,
   FINAL,
   pollUntil,
+  sleep,
   user,
   waitAllFinal,
   waitForApi,
@@ -63,15 +64,16 @@ describe('Flujos de punta a punta (E2E)', () => {
     // Un rechazo tarda al menos 2 s y la cuarentena dura 6 s, de modo que el cupo de
     // u1 nunca sale de cuarentena con la promoción vigente y u2 siempre termina FAILED,
     // sea cual sea la respuesta del sandbox. Con 20 s el resultado dependería del azar.
+    const endsAt = Date.now() + 5_000;
     const promotionId = await api.createPromotion(1, 5_000);
     const u1 = await claimNow(promotionId, user('ft04', 1), 'PENDING');
     const u2 = await claimNow(promotionId, user('ft04', 2), 'WAITLISTED');
 
-    // u3 intenta reclamar al vencer: 409 sin crear el reclamo.
-    const late = await pollUntil('que la promoción venza', async () => {
-      const res = await api.claim(promotionId, user('ft04', 3));
-      return res.status === 409 ? res : undefined;
-    });
+    // u3 reclama una sola vez, ya vencida la promoción: 409 sin crear el reclamo.
+    // (Reclamar antes del vencimiento lo dejaría en espera y luego FAILED por el barrido.)
+    await sleep(Math.max(0, endsAt - Date.now()) + 1_000);
+    const late = await api.claim(promotionId, user('ft04', 3));
+    expect(late.status).toBe(409);
     expect(late.body).toMatchObject({
       message: 'La promoción no está vigente',
     });

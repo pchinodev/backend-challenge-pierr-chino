@@ -18,6 +18,7 @@ import { runMigrations } from '../../src/database/migrator.js';
 import { PromotionsService } from '../../src/promotions/promotions.service.js';
 import { ProviderClient } from '../../src/provider/provider.client.js';
 import { createPromotionScheduler } from '../../src/scheduler/scheduler.module.js';
+import { expectInvariants } from '../support/invariants.js';
 import { startPostgres } from '../support/postgres.js';
 
 const PROVIDER = 'http://provider.test';
@@ -72,8 +73,10 @@ describe('Scheduler: cuarentena, vencimiento y reencolado (integración)', () =>
     );
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     nock.cleanAll();
+    // Cada escenario deja la base íntegra (cupos, reclamos y outbox coherentes).
+    await expectInvariants(db.pool);
   });
 
   afterAll(async () => {
@@ -206,6 +209,7 @@ describe('Scheduler: cuarentena, vencimiento y reencolado (integración)', () =>
     await expect(scheduler().runCycle()).resolves.toEqual({
       reassigned: 1,
       freed: 0,
+      filled: 0,
       expired: 0,
       requeued: 0,
     });
@@ -284,6 +288,7 @@ describe('Scheduler: cuarentena, vencimiento y reencolado (integración)', () =>
     await expect(scheduler().runCycle()).resolves.toEqual({
       reassigned: 0,
       freed: 0,
+      filled: 0,
       expired: 2,
       requeued: 0,
     });
@@ -317,6 +322,7 @@ describe('Scheduler: cuarentena, vencimiento y reencolado (integración)', () =>
     await expect(scheduler().runCycle()).resolves.toEqual({
       reassigned: 0,
       freed: 0,
+      filled: 0,
       expired: 0,
       requeued: 0,
     });
@@ -467,5 +473,74 @@ describe('Scheduler: cuarentena, vencimiento y reencolado (integración)', () =>
     expect(await statusOf(u2)).toBe('FAILED');
     expect(await statusOf(u3)).toBe('FAILED');
     expect((await slotsOf(promotionId))[0]?.status).toBe('FREE');
+  });
+
+  it('IT-33: un cupo que vuelve a FREE por un rollback se da al primero en espera, no a un reclamo nuevo', async () => {
+    const promotionId = await promotion(1);
+
+    // Un reclamo toma el único cupo y todavía no hace commit.
+    const rolledBack: pg.PoolClient = await db.pool.connect();
+    try {
+      await rolledBack.query('BEGIN');
+      const inserted = await rolledBack.query<{ id: string }>(
+        `INSERT INTO claims (promotion_id, user_id, status)
+         VALUES ($1, 'u1', 'WAITLISTED') RETURNING id`,
+        [promotionId],
+      );
+      await rolledBack.query(
+        `UPDATE slots SET status = 'HELD', claim_id = $2
+          WHERE id = (SELECT id FROM slots WHERE promotion_id = $1 AND status = 'FREE'
+                       LIMIT 1 FOR UPDATE SKIP LOCKED)`,
+        [promotionId, inserted.rows[0]?.id],
+      );
+
+      // Mientras tanto, u2 y u3 saltan el cupo bloqueado (SKIP LOCKED) y quedan en espera.
+      const u2 = await claim(promotionId, 'u2', 'WAITLISTED');
+      const u3 = await claim(promotionId, 'u3', 'WAITLISTED');
+
+      // El primer reclamo falla y hace rollback: el cupo vuelve a FREE con gente esperando.
+      await rolledBack.query('ROLLBACK');
+      expect((await slotsOf(promotionId))[0]?.status).toBe('FREE');
+
+      await expect(scheduler().runCycle()).resolves.toMatchObject({
+        filled: 1,
+      });
+
+      expect(await statusOf(u2)).toBe('PENDING');
+      expect(await statusOf(u3)).toBe('WAITLISTED');
+      expect((await slotsOf(promotionId))[0]).toMatchObject({
+        status: 'HELD',
+        claim_id: u2,
+      });
+      expect(await liveMessagesOf(u2)).toHaveLength(1);
+      // Un reclamo nuevo ya no encuentra cupo: no se salta la fila.
+      await claim(promotionId, 'u4', 'WAITLISTED');
+    } finally {
+      rolledBack.release();
+    }
+  });
+
+  it('IT-33: en una promoción vencida no se reparten cupos libres', async () => {
+    const promotionId = await promotion(1);
+    const u1 = await claim(promotionId, 'u1', 'PENDING');
+    const u2 = await claim(promotionId, 'u2', 'WAITLISTED');
+    // El cupo queda libre (por ejemplo, tras una cuarentena) y la promoción vence.
+    await reject(u1);
+    await endQuarantine(promotionId);
+    await expirePromotion(promotionId);
+    const [slot] = await slotsOf(promotionId);
+    await expect(
+      waitlist.releaseQuarantinedSlot(slot?.id as string, promotionId),
+    ).resolves.toEqual({ kind: 'FREED' });
+    // Ahora sí: un cupo FREE y alguien en espera, pero la promoción ya venció.
+    expect(await statusOf(u2)).toBe('WAITLISTED');
+
+    await expect(waitlist.fillFreeSlots(promotionId)).resolves.toEqual([]);
+    expect(await waitlist.promotionsWithFreeSlotsAndWaitlist()).not.toContain(
+      promotionId,
+    );
+    expect(await statusOf(u2)).toBe('WAITLISTED');
+    await scheduler().runCycle();
+    expect(await statusOf(u2)).toBe('FAILED');
   });
 });

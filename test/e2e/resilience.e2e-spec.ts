@@ -4,6 +4,8 @@ import {
   claimNow,
   compose,
   expectWithinSlots,
+  pollUntil,
+  POLL_TIMEOUT_MS,
   sleep,
   user,
   waitAllFinal,
@@ -91,5 +93,73 @@ describe('Resiliencia (E2E)', () => {
     const report = await api.report(promotionId);
     expectWithinSlots(report);
     expect(report.confirmed + report.failed).toBe(5);
+  });
+
+  it('FT-10: con Postgres detenido la API responde 503 en ready y error en reclamos; al volver todo llega a estado final', async () => {
+    const promotionId = await api.createPromotion(3);
+    const ids: string[] = [];
+    for (let n = 1; n <= 3; n++) {
+      ids.push(await claimNow(promotionId, user('ft10', n), 'PENDING'));
+    }
+
+    compose('stop', 'postgres');
+    try {
+      // La API sigue viva, pero se declara no lista.
+      await pollUntil('que /health/ready responda 503', async () =>
+        (await api.get('/health/ready')).status === 503 ? true : undefined,
+      );
+      expect((await api.get('/health/live')).status).toBe(200);
+
+      // Un reclamo sin base se rechaza con un error del servidor: nunca un 2xx falso.
+      const res = await api.claim(promotionId, user('ft10', 'sin-base'));
+      expect(res.status).toBeGreaterThanOrEqual(500);
+    } finally {
+      compose('start', 'postgres');
+    }
+
+    await waitForApi();
+    // Un mensaje que el worker estaba procesando cuando cayó la base queda reservado
+    // hasta que vence su reserva (22 s): el sondeo la espera además de los 30 s.
+    const finals = await waitAllFinal(
+      promotionId,
+      ids,
+      22_000 + POLL_TIMEOUT_MS,
+    );
+    expect(finals).toHaveLength(3);
+    const report = await api.report(promotionId);
+    expectWithinSlots(report);
+    // El reclamo hecho sin base no quedó registrado.
+    expect(report.confirmed + report.failed).toBe(3);
+  });
+
+  it('FT-11: matar el worker (SIGKILL) con confirmaciones en curso no pierde reclamos', async () => {
+    const promotionId = await api.createPromotion(3);
+    const ids: string[] = [];
+    for (let n = 1; n <= 3; n++) {
+      ids.push(await claimNow(promotionId, user('ft11', n), 'PENDING'));
+    }
+
+    // El worker ya tomó los mensajes y ganó las concesiones; muere sin apagarse.
+    await sleep(1_000);
+    compose('kill', 'worker');
+    for (const id of ids) {
+      expect(['PENDING', 'CONFIRMED', 'FAILED']).toContain(
+        (await api.getClaim(id)).status,
+      );
+    }
+    compose('start', 'worker');
+
+    // Los mensajes tomados vuelven a entregarse cuando vence su reserva (2 × timeout
+    // del proveedor + 2 s = 22 s) y la concesión ya venció: el sondeo espera esa
+    // reserva además de los 30 s habituales.
+    const finals = await waitAllFinal(
+      promotionId,
+      ids,
+      22_000 + POLL_TIMEOUT_MS,
+    );
+    expect(finals).toHaveLength(3);
+    const report = await api.report(promotionId);
+    expectWithinSlots(report);
+    expect(report.confirmed + report.failed).toBe(3);
   });
 });

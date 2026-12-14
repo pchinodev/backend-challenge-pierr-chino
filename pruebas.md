@@ -115,6 +115,10 @@ Verifican que el worker trate cada respuesta documentada del proveedor (v1.0) co
 | IT-30 | Integración | CU-11 | Timeout y el proveedor no lo había registrado | 1. nock: el POST supera el timeout; el `GET` responde 404; el segundo POST confirma. 2. Publicar el mensaje. | CONFIRMED tras reenviar el POST con el mismo `claim_ref` |
 | IT-31 | Integración | CU-11 | Reenvío recibe 409 | 1. nock: el primer POST da 503; el segundo responde 409 con REJECTED. 2. Publicar el mensaje. | Reclamo FAILED y cupo en cuarentena |
 | IT-32 | Integración | — | Proveedor responde 400 | 1. nock responde 400. 2. Publicar el mensaje. 3. Ejecutar el scheduler. | Mensaje en `claims.dlq`; reclamo PENDING marcado para revisión; el scheduler no lo reencola; métrica de error incrementada |
+| IT-33 | Integración | CU-12 | Cupo libre por rollback con gente en espera | 1. Una transacción toma el único cupo sin hacer commit. 2. u2 y u3 reclaman y lo saltan (SKIP LOCKED): quedan en espera. 3. La transacción hace rollback. 4. Ejecutar el scheduler. 5. Repetir con la promoción vencida. | El cupo pasa a u2 (PENDING con mensaje); u3 sigue esperando; un reclamo nuevo ya no se salta la fila. Vencida: el cupo queda libre |
+| IT-34 | Integración | CU-11 | Fallas intermitentes del proveedor | 1. nock: POST 503, POST 502 con HTML, GET 503, GET 404, POST sin respuesta, GET 200 CONFIRMED. | CONFIRMED; nunca FAILED; los 6 intentos registrados en orden |
+| IT-35 | Integración | CU-16 | Worker muere tras la respuesta y antes de guardarla | 1. Reclamos sin intentos registrados. 2. nock responde 409 CONFIRMED a uno y 409 REJECTED a otro. | CONFIRMED y FAILED respectivamente, con un solo intento cada uno |
+| IT-36 | Integración | CU-16 | La base corta todas las conexiones | 1. Worker en marcha con 4 reclamos. 2. `pg_terminate_backend` de todas las conexiones. | El worker se recupera y confirma los 4; nunca FAILED |
 | FT-09 | Funcional E2E | CU-16 | El proveedor se reinicia | 1. Promoción de 5 cupos y 5 reclamos. 2. `docker compose restart provider` a mitad del proceso. 3. Esperar estados finales. | Todos llegan a estado final; cupos ocupados ≤ 5 |
 
 ## Casos de servicio (API y contrato)
@@ -135,6 +139,7 @@ Probamos la API por HTTP como la vería un cliente: la app NestJS arranca en mem
 | ST-10 | CU-09, CU-10 | Contrato con el proveedor | 1. Capturar las llamadas que hace nuestro cliente. 2. Validarlas contra `api_provider.yaml`. 3. Pasar respuestas de ejemplo del mismo archivo al clasificador. | Peticiones conformes al contrato; cada respuesta documentada se clasifica |
 | ST-11 | — | Métricas | 1. Hacer 3 reclamos. 2. `GET /metrics`. | Formato Prometheus válido; `claims_total` refleja los 3 reclamos y existe el histograma de latencia |
 | ST-12 | — | Health checks | 1. `GET /health/ready` con todo arriba. 2. Detener RabbitMQ y repetir. 3. `GET /health/live`. | 200; luego 503 indicando RabbitMQ; `live` sigue en 200 |
+| ST-13 | — | Seguridad básica | 1. `user_id` con SQL, con Unicode y con más de 200 caracteres. 2. Ids con SQL o de 5.000 caracteres en la ruta. 3. JSON malformado. 4. Cuerpo de más de 100 KB. | SQL y Unicode se guardan literales; 400, 404 y 413 controlados, sin stack, SQL ni credenciales en la respuesta |
 
 En ST-03 y ST-11 se revisa también que cada respuesta traiga el header `x-request-id` y que el mismo id aparezca en los logs del reclamo.
 
@@ -152,6 +157,8 @@ Probamos el sistema completo tal como se entrega: backend, Postgres y el proveed
 | FT-06 | CU-16 | Reinicio del backend | 1. Promoción de 5 cupos y 20 reclamos. 2. `docker compose restart api worker` a mitad del proceso. 3. Esperar estados finales. | Ningún reclamo perdido; cupos ocupados ≤ 5 |
 | FT-07 | — | Arranque desde cero | 1. Clonar el repo en una carpeta limpia. 2. Cargar la imagen del proveedor. 3. `docker compose up`. 4. Llamar al healthcheck y a `/docs`. | Todo arriba sin configuración extra, como exige el reto |
 | FT-08 | CU-02, CU-11 | RabbitMQ detenido | 1. `docker compose stop rabbitmq`. 2. u1 y u2 reclaman. 3. Esperar 10 s. 4. `docker compose start rabbitmq`. | Los reclamos se aceptan en menos de 1 s aunque RabbitMQ esté caído; al volver, llegan a estado final |
+| FT-10 | CU-16 | Postgres detenido | 1. 3 reclamos PENDING. 2. `docker compose stop postgres`. 3. Revisar `/health/ready`, `/health/live` y un reclamo nuevo. 4. `docker compose start postgres`. | `ready` 503 y `live` 200 durante la caída; el reclamo nuevo recibe 5xx y no se registra; al volver, los 3 llegan a estado final |
+| FT-11 | CU-16 | Worker muere de golpe | 1. 3 reclamos PENDING. 2. `docker compose kill worker` (SIGKILL) con confirmaciones en curso. 3. `docker compose start worker`. | Ninguno se pierde ni falla por la caída; llegan a estado final cuando vence la reserva de sus mensajes (22 s) |
 
 FT-03 necesita forzar un rechazo del proveedor. Probado a mano, el sandbox decide al azar (en 28 llamadas: rechazos, 503 y algunas sin respuesta en 20 s) y no hay forma de forzarlo: ni `user_id`, ni `promo_id`, ni headers cambian el resultado. Por eso FT-03 corre contra un proveedor falso determinista (`test/e2e/fake-provider/`), en el perfil `fake-provider` de `docker-compose.test.yml`: rechaza los `user_id` que empiezan con `reject`.
 
@@ -174,6 +181,10 @@ La concurrencia demuestra la regla número uno del reto; la performance respalda
 | CT-02 | CU-04 | Mismo usuario en paralelo | 1. u1 envía 50 reclamos simultáneos. | Una sola fila de reclamo para u1 |
 | CT-03 | CU-16 | Avalancha con reinicio | 1. Repetir CT-01. 2. `docker compose restart worker` a mitad. 3. Esperar estados finales. | Cupos ocupados nunca superan 5 en ningún momento |
 | CT-04 | CU-16 | Varias réplicas | 1. `docker compose up -d --scale worker=3`. 2. Repetir CT-01. 3. Revisar la tabla de intentos. | Invariante cumplido y cada `claim_ref` enviado una vez por intento |
+| CT-05 | CU-02, CU-03 | Avalancha grande | 1. Promoción de 500 cupos. 2. 5.000 usuarios distintos reclaman a la vez. | Exactamente 500 ocupados (también durante la ráfaga) y 4.500 WAITLISTED |
+| CT-06 | CU-02, CU-03 | Último cupo | 1. Promoción de 1 cupo. 2. 100 usuarios reclaman a la vez. | Uno solo PENDING |
+| CT-07 | CU-12 | Schedulers en paralelo | 1. Cuarentena vencida con 3 en espera. 2. 5 ciclos del scheduler a la vez. | Una sola reasignación, al primero, con un solo mensaje |
+| CT-08 | CU-12 | Varias cuarentenas a la vez | 1. 3 cupos con cuarentena vencida y 5 en espera. 2. 3 ciclos del scheduler a la vez. | Los 3 primeros en llegar pasan a PENDING; los otros 2 siguen esperando |
 
 La verificación del invariante, después de cada caso:
 
@@ -183,14 +194,18 @@ WHERE promotion_id = $1 AND status IN ('HELD', 'CONFIRMED');
 -- debe ser <= total_slots
 ```
 
+**Invariantes por SQL** (`test/support/invariants.ts`): al terminar cada caso de concurrencia, del scheduler y de resiliencia se verifica toda la base: cupos = `total_slots`; ningún reclamo duplicado por persona; HELD ↔ PENDING y cupo CONFIRMED ↔ reclamo CONFIRMED; WAITLISTED y FAILED sin cupo; nunca más ocupados que el total; ningún mensaje de un reclamo en espera; `waitlist_seq` sin repetir.
+
 **Performance** (k6, manual):
 
 | ID | CU | Caso | Pasos | Resultado esperado |
 | --- | --- | --- | --- | --- |
-| PT-01 | CU-02, CU-03 | Pico de apertura | 1. Promoción de 500 cupos. 2. k6 a 300 req/s constantes durante 2 min, un `user_id` único por petición. 3. Verificar el invariante por SQL. | p95 menor a 1 s, menos de 1 % de errores, cupos ocupados ≤ 500 |
+| PT-01 | CU-02, CU-03 | Pico de apertura | 1. Promoción de 500 cupos. 2. k6 a 300 req/s constantes durante 2 min, un `user_id` único por petición. 3. Verificar el invariante por SQL. | p95 y p99 menores a 1 s, cero errores y cero iteraciones descartadas, cupos ocupados ≤ 500 |
 | PT-02 | CU-09, CU-10 | Vaciado de la cola | 1. Al terminar PT-01, medir cuánto tardan los 500 PENDING en llegar a estado final. | Todos llegan a estado final; el tiempo queda registrado en el README |
 
-El corazón del script de k6 (`scripts/peak.js`):
+**Carga (PT-01)**: `docker compose -f docker-compose.yml -f docker-compose.test.yml --profile perf run --rm k6` corre `test/perf/peak.js`. Además del p95, exige p99 bajo 1 s, cero errores y cero iteraciones descartadas, y revisa el invariante en el reporte final.
+
+El corazón del script de k6 (`test/perf/peak.js`):
 
 ```javascript
 export const options = {

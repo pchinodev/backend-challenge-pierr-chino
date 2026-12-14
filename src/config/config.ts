@@ -29,6 +29,8 @@ const url = (porDefecto: string) =>
 
 const configSchema = z.object({
   PORT: entero(1, 65_535, 3000),
+  // Procesos de la API que comparten el puerto (node:cluster). 1 = un solo proceso.
+  API_WORKERS: entero(1, 32, 1),
   DATABASE_URL: url('postgres://cupos:cupos@localhost:5432/cupos'),
   PROVIDER_URL: url('http://localhost:9000'),
   PROVIDER_TIMEOUT_MS: entero(1, 120_000, 10_000),
@@ -56,6 +58,7 @@ const configSchema = z.object({
 
 export type AppConfig = Readonly<{
   port: number;
+  apiWorkers: number;
   databaseUrl: string;
   providerUrl: string;
   providerTimeoutMs: number;
@@ -90,6 +93,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const c = result.data;
   return Object.freeze({
     port: c.PORT,
+    apiWorkers: c.API_WORKERS,
     databaseUrl: c.DATABASE_URL,
     providerUrl: c.PROVIDER_URL.replace(/\/+$/, ''),
     providerTimeoutMs: c.PROVIDER_TIMEOUT_MS,

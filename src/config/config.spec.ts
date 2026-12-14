@@ -5,6 +5,7 @@ describe('loadConfig', () => {
   it('usa valores por defecto que permiten arrancar sin .env', () => {
     expect(loadConfig({})).toEqual({
       port: 3000,
+      apiWorkers: 1,
       databaseUrl: 'postgres://cupos:cupos@localhost:5432/cupos',
       providerUrl: 'http://localhost:9000',
       providerTimeoutMs: 10_000,
@@ -21,6 +22,7 @@ describe('loadConfig', () => {
   it('lee y convierte los valores de las variables de entorno', () => {
     const config = loadConfig({
       PORT: '8080',
+      API_WORKERS: '3',
       DATABASE_URL: 'postgres://u:p@db:5432/x',
       PROVIDER_URL: 'http://provider:9000/',
       PROVIDER_TIMEOUT_MS: '2500',
@@ -31,6 +33,7 @@ describe('loadConfig', () => {
     });
     expect(config).toMatchObject({
       port: 8080,
+      apiWorkers: 3,
       databaseUrl: 'postgres://u:p@db:5432/x',
       providerUrl: 'http://provider:9000',
       providerTimeoutMs: 2500,
@@ -54,6 +57,7 @@ describe('loadConfig', () => {
   it.each([
     ['PORT', 'abc'],
     ['PORT', '70000'],
+    ['API_WORKERS', '0'],
     ['DATABASE_URL', 'no es una url'],
     ['PROVIDER_URL', 'provider'],
     ['PROVIDER_TIMEOUT_MS', '0'],

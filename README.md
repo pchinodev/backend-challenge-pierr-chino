@@ -84,21 +84,21 @@ Cada respuesta lleva el header `x-request-id` (se reutiliza el recibido o se gen
                                                                     │     reencolado de PENDING atascados
 ```
 
-Un **monolito modular** (NestJS + TypeScript) que se despliega como **dos procesos desde la misma imagen**: la API y el worker. Así se escalan por separado (la API por tráfico, el worker por cuántas llamadas simultáneas se le quieren hacer al proveedor) sin repartir los datos.
+Un **monolito modular** (NestJS + TypeScript) que se despliega como **dos procesos desde la misma imagen**: la API y el worker. Así se escalan por separado (la API por tráfico, el worker por cuántas llamadas simultáneas se le quieren hacer al proveedor) sin repartir los datos. La API, a su vez, corre en `API_WORKERS` procesos que comparten el puerto (`node:cluster`): un primario corre las migraciones una vez, crea los hijos y reemplaza al que muera.
 
 **Flujo de un reclamo.**
 
 1. La API busca si la persona ya tiene un reclamo (si lo tiene, lo devuelve) y valida la vigencia.
 2. En **una sola transacción** inserta el reclamo, toma un cupo libre con `SELECT … FOR UPDATE SKIP LOCKED` y escribe el mensaje de confirmación en la tabla `outbox`. Si no hay cupo, el reclamo queda WAITLISTED. Responde enseguida.
 3. El worker toma el mensaje del outbox, llama al proveedor y guarda el resultado: CONFIRMED, o FAILED con el cupo en cuarentena si el proveedor lo rechaza.
-4. El scheduler del worker (un ciclo cada 2 s) devuelve los cupos que terminan la cuarentena: se los da al primero en espera, que pasa a PENDING sin volver a reclamar, o los deja libres.
+4. El scheduler del worker (un ciclo cada 2 s) devuelve los cupos que terminan la cuarentena: se los da al primero en espera, que pasa a PENDING sin volver a reclamar, o los deja libres. También vence las listas de espera de las promociones cerradas y reencola los PENDING atascados.
 
 **Por qué así.**
 
 - **Tope físico de cupos.** Crear una promoción inserta exactamente N filas en `slots`. Un reclamo solo puede tomar una fila libre; no hay contador que se desfase, así que es imposible ocupar más de N, aunque lleguen miles de reclamos a la vez o se reinicie todo a mitad del proceso. Las pruebas de concurrencia lo verifican con 2.000 reclamos sobre 5 cupos.
 - **Un reclamo por persona.** Restricción `UNIQUE (promotion_id, user_id)`, que incluye a los FAILED.
 - **Postgres como única fuente de verdad y outbox transaccional.** El reclamo y su mensaje se escriben en la misma transacción: no existe un reclamo PENDING sin mensaje, ni un mensaje sin reclamo. No hay doble escritura entre una base y una cola.
-- **FIFO real.** `SKIP LOCKED` sirve para cupos libres (cualquiera vale), pero no para la lista de espera: saltarse una fila bloqueada le daría el cupo a la persona equivocada. La reasignación tras una cuarentena toma `pg_advisory_xact_lock(promoción)` y luego la cabeza de la lista con `ORDER BY waitlist_seq LIMIT 1 FOR UPDATE`, sin `SKIP LOCKED`. El barrido de vencimiento toma el mismo candado.
+- **FIFO real.** `SKIP LOCKED` sirve para cupos libres (cualquiera vale), pero no para la lista de espera: saltarse una fila bloqueada le daría el cupo a la persona equivocada. La reasignación tras una cuarentena toma `pg_advisory_xact_lock(promoción)` y luego la cabeza de la lista con `ORDER BY waitlist_seq LIMIT 1 FOR UPDATE`, sin `SKIP LOCKED`. El barrido de vencimiento toma el mismo candado. Un cupo que vuelve a FREE mientras hay gente esperando (porque un reclamo que lo había tomado hizo rollback) también se le da a la cabeza de la lista en el ciclo siguiente, para que un reclamo nuevo no se salte la fila.
 - **Una sola llamada al proveedor por reclamo a la vez.** El outbox entrega "al menos una vez". Antes de llamar, el worker gana una concesión con un `UPDATE` condicional sobre `processing_until`; si no la gana, descarta el mensaje como duplicado. Todo cambio de estado exige el estado de origen (`WHERE status = 'PENDING'`), así que aplicar dos veces un resultado no hace nada.
 - **Un error técnico nunca produce FAILED.** Solo un rechazo de negocio del proveedor lleva a FAILED y cuarentena. Los errores técnicos se reintentan con espera exponencial con jitter (tope de 2 minutos) sin límite de intentos, y el cupo sigue retenido.
 - **Toda llamada al proveedor queda registrada** en `claim_attempts`. De ahí se deduce, también tras un reinicio, si la próxima llamada debe ser un GET (el POST anterior fue ambiguo) o un POST.
@@ -169,6 +169,7 @@ Todas son opcionales. Se validan al arrancar: un valor inválido detiene el proc
 | Variable | Por defecto | Qué controla |
 | --- | --- | --- |
 | `PORT` | `3000` | Puerto de la API |
+| `API_WORKERS` | `1` (en compose, `3`) | Procesos de la API que comparten el puerto (`node:cluster`). Cada uno abre hasta 20 conexiones a Postgres |
 | `DATABASE_URL` | `postgres://cupos:cupos@localhost:5432/cupos` (en compose, el servicio `postgres`) | Conexión a PostgreSQL |
 | `PROVIDER_URL` | `http://localhost:9000` (en compose, `http://provider:9000`) | URL del proveedor |
 | `PROVIDER_TIMEOUT_MS` | `10000` | Timeout de cada llamada al proveedor |
@@ -180,7 +181,7 @@ Todas son opcionales. Se validan al arrancar: un valor inválido detiene el proc
 | `SCHEDULER_INTERVAL_MS` | `2000` | Ciclo del scheduler (cuarentenas, vencimiento y reencolado) |
 | `LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` o `silent` |
 
-`docker-compose.yml` deja cambiar desde el entorno `PROVIDER_TIMEOUT_MS`, `QUARANTINE_MINUTES`, `WORKER_CONCURRENCY`, `WORKER_POLL_MS`, `SCHEDULER_INTERVAL_MS` y `LOG_LEVEL`.
+`docker-compose.yml` deja cambiar desde el entorno `API_WORKERS`, `PROVIDER_TIMEOUT_MS`, `QUARANTINE_MINUTES`, `WORKER_CONCURRENCY`, `WORKER_POLL_MS`, `SCHEDULER_INTERVAL_MS` y `LOG_LEVEL`.
 
 **Cambiar la cuarentena.** Define `QUARANTINE_MINUTES` al levantar el sistema:
 
@@ -200,8 +201,9 @@ Corren con Vitest. Antes de cada commit: `npm run lint && npm run build && npm r
 | Unitarias | `npm run test:unit` | Nada | Clasificación de respuestas del proveedor, espera entre reintentos, configuración, decisiones del scheduler |
 | Integración | `npm run test:int` | Docker (Testcontainers) | Transacción de reclamo, worker con proveedor simulado (nock), cuarentena, reasignación FIFO, vencimiento, reencolado y reporte, contra un Postgres real |
 | Servicio | `npm run test:api` | Docker (Testcontainers) | Cada endpoint por HTTP, validado contra nuestro OpenAPI; el documento OpenAPI es válido y tiene ejemplos |
-| Concurrencia | `npm run test:concurrency` | Docker (Testcontainers) | 2.000 reclamos simultáneos sobre 5 cupos: exactamente 5 ocupados; 50 reclamos de la misma persona dejan una sola fila |
-| Punta a punta | `npm run test:e2e` | El sistema levantado con el override de pruebas | Flujo feliz, lista de espera, vencimiento, proveedor detenido, reinicio de la API y el worker, reinicio del proveedor y arranque |
+| Concurrencia | `npm run test:concurrency` | Docker (Testcontainers) | 2.000 reclamos sobre 5 cupos y 5.000 sobre 500: nunca más ocupados que cupos, ni durante la ráfaga; 100 por el último cupo; 50 reclamos de la misma persona dejan una sola fila; varios schedulers en paralelo reasignan una sola vez y en orden de llegada |
+| Punta a punta | `npm run test:e2e` | El sistema levantado con el override de pruebas | Flujo feliz, lista de espera, vencimiento, arranque y resiliencia: proveedor detenido y reiniciado, API y worker reiniciados, Postgres detenido y worker matado con SIGKILL |
+| Carga | `docker compose -f docker-compose.yml -f docker-compose.test.yml --profile perf run --rm k6` | El sistema levantado con el override de pruebas | 300 reclamos por segundo durante 2 minutos (36.000): p95 y p99 bajo 1 s, cero errores y nunca más ocupados que cupos. Resultado medido en "Límites conocidos" |
 | Punta a punta con proveedor falso | `npm run test:e2e:fake` | El sistema levantado con el perfil `fake-provider` | Rechazo, cuarentena y reasignación |
 
 **Pruebas de punta a punta.** Usan solo la API pública y sondean cada 500 ms hasta 30 s. El override `docker-compose.test.yml` acorta la cuarentena a 6 s, corre el scheduler cada 1 s, baja el tope de reintentos a 5 s y expone Postgres (`POSTGRES_PORT`, por defecto 5432).
@@ -212,7 +214,9 @@ npm run test:e2e
 docker compose -f docker-compose.yml -f docker-compose.test.yml down -v
 ```
 
-Algunos casos detienen o reinician servicios (`provider`, `api`, `worker`), así que conviene correrlos sobre un sistema dedicado a las pruebas.
+Algunos casos detienen, reinician o matan servicios (`provider`, `postgres`, `api`, `worker`), así que conviene correrlos sobre un sistema dedicado a las pruebas. Los dos casos que caen a mitad de una confirmación (Postgres detenido y worker matado) esperan hasta 52 s: los 30 s habituales más los 22 s que dura la reserva de un mensaje tomado.
+
+**Invariantes.** Las pruebas de concurrencia, del scheduler y de resiliencia verifican al terminar cada caso, por SQL, que toda la base sea coherente: cupos igual a `total_slots`, un reclamo por persona, cada cupo ocupado con un reclamo PENDING o CONFIRMED, ningún reclamo en espera o fallido con cupo, y nunca más ocupados que el total (`test/support/invariants.ts`).
 
 **Rechazo forzado (FT-03).** El sandbox decide al azar entre confirmar y rechazar, y no hay forma de forzarlo. Para probar el rechazo, la cuarentena y la reasignación de forma determinista hay un proveedor falso (`test/e2e/fake-provider/`) con el mismo contrato, que rechaza los `user_id` que empiezan con `reject`. Solo se levanta con su perfil, apuntando el sistema a él:
 
@@ -225,6 +229,23 @@ En ese modo no corras `npm run test:e2e`: algunos casos detienen el sandbox real
 
 El plan completo de pruebas, con cada caso, está en [`pruebas.md`](pruebas.md).
 
+## Límites conocidos
+
+- **Pico de 300 req/s no validado en este equipo.** La API corre en varios procesos (`API_WORKERS`, 3 en compose), porque con un solo hilo de Node se saturaba un núcleo. Medido con k6 durante 2 minutos en un portátil de 4 CPU con Docker Desktop, donde k6, la API, Postgres y el worker comparten las mismas CPU:
+
+  | API | Atendidas | p95 | Errores | Ocupados ≤ cupos |
+  | --- | --- | --- | --- | --- |
+  | 1 proceso | ~253 req/s | 4,87 s | 0 | Sí (309 + 185 ≤ 500) |
+  | 3 procesos | ~269 req/s | 4,26 s | 0 | Sí (310 + 185 ≤ 500) |
+
+  Con 3 procesos las 4 CPU quedan al 100 % (API ~175 %, Postgres ~180 %, k6 ~40 %): el límite es la máquina, no un bloqueo del diseño. La corrección se sostiene bajo carga: ningún error y nunca más ocupados que cupos. Falta repetir la medición con k6 en otra máquina y la base con CPU propia. Si aun así no alcanza, el siguiente paso es juntar en una consulta la búsqueda del reclamo existente y la validación de vigencia (hoy son 6 viajes a la base por reclamo en espera y 9 por reclamo con cupo).
+- **Capacidad del worker.** Con `WORKER_CONCURRENCY=20` y llamadas de hasta 8 s, un worker confirma del orden de 2,5 reclamos por segundo: 500 cupos tardan unos 200 s en confirmarse, sin contar reintentos. La confirmación no frena los reclamos: van por procesos distintos. Se acelera subiendo `WORKER_CONCURRENCY` o levantando más réplicas del worker (la concesión por reclamo evita llamadas duplicadas).
+- **Orden de la lista de espera.** El FIFO sigue `waitlist_seq`, que se asigna al insertar el reclamo, no al hacer commit. Dos reclamos casi simultáneos pueden quedar en un orden que difiere en milisegundos del orden de llegada de sus peticiones HTTP.
+- **Borde del vencimiento.** `now()` en Postgres es la hora de inicio de la transacción: un reclamo que empezó justo antes de `ends_at` puede terminar después. Si quedó en espera, el barrido siguiente lo pasa a FAILED; si tomó un cupo, se confirma normalmente.
+- **Rollback con gente en espera.** Si un reclamo toma el último cupo y luego hace rollback, el cupo queda libre hasta el siguiente ciclo del scheduler (2 s), que se lo da al primero en espera. En esa ventana, un reclamo nuevo podría tomarlo.
+- **Concesión por reclamo.** Dura 2 × `PROVIDER_TIMEOUT_MS` + 1 s (21 s), lo justo para las dos llamadas posibles de una entrega. Si un worker se demora más que eso, otro puede llamar al proveedor con el mismo `claim_ref`; es seguro porque el proveedor responde 409 con lo ya registrado y nuestros resultados se aplican una sola vez, salvo que el sandbox se haya reiniciado en medio y olvide lo registrado.
+- **Postgres caído.** La API se declara no lista (`/health/ready` responde 503) y un reclamo responde 500 tras esperar hasta 5 s una conexión. Nada se registra a medias.
+
 ## Pendientes
 
 Lo que quedó fuera por el plazo, en el orden en que lo haría:
@@ -235,7 +256,7 @@ Lo que quedó fuera por el plazo, en el orden en que lo haría:
 - **Observabilidad.** Métricas Prometheus en `/metrics` (latencia, resultados del proveedor, backlog del outbox, cupos por estado), trazas con OpenTelemetry y un perfil de compose con Prometheus, Grafana y Jaeger. Hoy hay logs JSON con `x-request-id` y health checks.
 - **Health check del worker** en compose; hoy solo lo tiene la API.
 - **Transiciones como reglas de dominio.** Hoy cada cambio de estado se protege en SQL (`WHERE status = …`); faltan errores de dominio explícitos para transiciones inválidas.
-- **Pruebas de concurrencia contra el sistema levantado** y prueba de carga con k6 (300 req/s durante 2 min, midiendo el p95).
+- **Concurrencia contra el sistema levantado** (avalancha con reinicio del worker y varias réplicas), y pruebas de estrés y de resistencia (500 a 1.000 req/s, 30 a 60 minutos).
 - **Auditoría de transiciones** (tabla `claim_events`) y un frontend mínimo, opcionales en el enunciado.
 
 ## Uso de IA

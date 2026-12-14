@@ -16,13 +16,19 @@ export interface SchedulerOptions {
 export interface CycleResult {
   reassigned: number;
   freed: number;
+  /** Cupos FREE entregados a la lista de espera (tras el rollback de un reclamo). */
+  filled: number;
   expired: number;
   requeued: number;
 }
 
 type WaitlistPort = Pick<
   WaitlistRepository,
-  'expiredQuarantineSlots' | 'releaseQuarantinedSlot' | 'expireWaitlists'
+  | 'expiredQuarantineSlots'
+  | 'releaseQuarantinedSlot'
+  | 'promotionsWithFreeSlotsAndWaitlist'
+  | 'fillFreeSlots'
+  | 'expireWaitlists'
 >;
 type RequeuePort = Pick<ConfirmationRepository, 'requeueStalePending'>;
 
@@ -31,8 +37,10 @@ type RequeuePort = Pick<ConfirmationRepository, 'requeueStalePending'>;
  * 1. Fin de cuarentena (invariante 4): reasigna el cupo a la cabeza de la lista de
  *    espera o lo deja FREE. Va antes que el barrido para que "vencida → FREE sin
  *    reasignar" lo decida la verificación de vigencia de la propia reasignación.
- * 2. Barrido de vencimiento (invariante 8): WAITLISTED de promociones vencidas a FAILED.
- * 3. Reencolado de PENDING sin actividad y sin needs_review.
+ * 2. Cupos FREE con gente en espera (tras el rollback de un reclamo): se dan a la
+ *    lista en orden de llegada, para que un reclamo nuevo no se salte la fila.
+ * 3. Barrido de vencimiento (invariante 8): WAITLISTED de promociones vencidas a FAILED.
+ * 4. Reencolado de PENDING sin actividad y sin needs_review.
  * Los ciclos nunca se superponen; un error se registra y el ciclo siguiente reintenta.
  */
 export class PromotionScheduler {
@@ -65,6 +73,7 @@ export class PromotionScheduler {
     const result: CycleResult = {
       reassigned: 0,
       freed: 0,
+      filled: 0,
       expired: 0,
       requeued: 0,
     };
@@ -92,6 +101,18 @@ export class PromotionScheduler {
         this.logger.log(
           { promotion_id: promotionId, slot_id: slotId },
           'Fin de cuarentena: cupo libre',
+        );
+      }
+    }
+
+    for (const promotionId of await this.waitlist.promotionsWithFreeSlotsAndWaitlist()) {
+      for (const { slotId, claimId } of await this.waitlist.fillFreeSlots(
+        promotionId,
+      )) {
+        result.filled++;
+        this.logger.warn(
+          { promotion_id: promotionId, slot_id: slotId, claim_id: claimId },
+          'Cupo libre con gente en espera: asignado al primero de la lista',
         );
       }
     }
