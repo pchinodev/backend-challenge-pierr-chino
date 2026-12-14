@@ -4,7 +4,7 @@ El plan cubre 75 casos en 7 tipos de prueba; todos son automatizados y se lanzan
 
 ## Alcance y criterios
 
-**Dentro del alcance:** la API propia, el outbox relay, RabbitMQ, el worker de confirmación, el scheduler, la base de datos y la integración con el proveedor sandbox. **Fuera:** el proveedor en sí (es de un tercero) y el frontend opcional.
+**Dentro del alcance:** la API propia, el outbox relay, RabbitMQ, el worker de confirmación, el scheduler, la base de datos y la integración con el proveedor sandbox. **Fuera:** el proveedor en sí (es de un tercero).
 
 **Criterios de entrada:**
 
@@ -31,7 +31,7 @@ Cada tipo de prueba tiene su propio comando, para correrlos por separado en loca
 | Servicio (ST) | Supertest, jest-openapi, swagger-cli | `npm run test:api` | Docker | Cada push |
 | Funcionales E2E (FT) | Jest + Supertest contra el sistema levantado con compose | `npm run test:e2e` | `docker compose` arriba con el override de pruebas | Pull request y manual |
 | Concurrencia (CT) | Jest + `Promise.all` con undici, verificación por SQL | `npm run test:concurrency` | Docker (CT-01 y CT-02, con Testcontainers); `docker compose` arriba (CT-03 y CT-04) | Pull request y manual |
-| Performance (PT) | k6 en un contenedor | `docker compose --profile perf run --rm k6 run /scripts/peak.js` | `docker compose` arriba | Solo manual |
+| Performance (PT) | k6 en un contenedor | `docker compose -f docker-compose.yml -f docker-compose.test.yml --profile perf run --rm k6` | `docker compose` arriba | Solo manual |
 | Regresión (RT) | GitHub Actions | Se dispara solo | — | Siempre |
 
 **Override de pruebas** (`docker-compose.test.yml`): acorta la cuarentena con `QUARANTINE_MINUTES=0.1` (6 s), baja el intervalo del scheduler a 1 s, acorta las demoras de reintento (en la fase 1, sin RabbitMQ, con `WORKER_RETRY_MAX_MS=5000`; con RabbitMQ, con RETRY\_DELAYS\_MS) y expone Postgres para las verificaciones por SQL. Se usa así:
@@ -140,6 +140,7 @@ Probamos la API por HTTP como la vería un cliente: la app NestJS arranca en mem
 | ST-11 | — | Métricas | 1. Hacer 3 reclamos. 2. `GET /metrics`. | Formato Prometheus válido; `claims_total` refleja los 3 reclamos y existe el histograma de latencia |
 | ST-12 | — | Health checks | 1. `GET /health/ready` con todo arriba. 2. Detener RabbitMQ y repetir. 3. `GET /health/live`. | 200; luego 503 indicando RabbitMQ; `live` sigue en 200 |
 | ST-13 | — | Seguridad básica | 1. `user_id` con SQL, con Unicode y con más de 200 caracteres. 2. Ids con SQL o de 5.000 caracteres en la ruta. 3. JSON malformado. 4. Cuerpo de más de 100 KB. | SQL y Unicode se guardan literales; 400, 404 y 413 controlados, sin stack, SQL ni credenciales en la respuesta |
+| ST-14 | — | Página de reclamo | 1. `GET /`. 2. `GET /docs/openapi.json`. | HTML con el formulario, que usa solo `POST /promotions/{id}/claims` y `GET /claims/{id}` y pinta con `textContent`; la ruta no figura en el OpenAPI |
 
 En ST-03 y ST-11 se revisa también que cada respuesta traiga el header `x-request-id` y que el mismo id aparezca en los logs del reclamo.
 

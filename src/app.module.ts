@@ -6,6 +6,7 @@ import { DatabaseModule } from './database/database.module.js';
 import { HealthController } from './health/health.controller.js';
 import { LoggingModule } from './logging/logging.module.js';
 import { PromotionsModule } from './promotions/promotions.module.js';
+import { WebController } from './web/web.controller.js';
 
 /** Módulo raíz de la API HTTP. */
 @Module({})
@@ -20,7 +21,7 @@ export class AppModule {
         PromotionsModule,
         ClaimsModule,
       ],
-      controllers: [HealthController],
+      controllers: [HealthController, WebController],
     };
   }
 }
