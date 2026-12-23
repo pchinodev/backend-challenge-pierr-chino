@@ -89,6 +89,7 @@ describe('Documentación OpenAPI (servicio)', () => {
       'GET /health/live',
       'GET /health/ready',
       'GET /promotions/{id}/report',
+      'POST /claims/{id}/approve',
       'POST /promotions',
       'POST /promotions/{id}/claims',
     ]);

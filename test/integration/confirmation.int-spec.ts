@@ -1,3 +1,4 @@
+import { ConflictException, NotFoundException } from '@nestjs/common';
 import type NockType from 'nock';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { ClaimsService } from '../../src/claims/claims.service.js';
@@ -13,6 +14,7 @@ import { runMigrations } from '../../src/database/migrator.js';
 import { PromotionsService } from '../../src/promotions/promotions.service.js';
 import { ProviderClient } from '../../src/provider/provider.client.js';
 import { createPromotionScheduler } from '../../src/scheduler/scheduler.module.js';
+import { expectInvariants } from '../support/invariants.js';
 import { startPostgres } from '../support/postgres.js';
 
 const PROVIDER = 'http://provider.test';
@@ -487,5 +489,172 @@ describe('Worker de confirmación (integración)', () => {
     await scheduler.runCycle();
     expect(await messagesOf(claimId)).toHaveLength(1);
     expect((await claimState(claimId))?.status).toBe('PENDING');
+  });
+
+  const isSlotStatus = (promotionId: string, status: string) => async () =>
+    (await slotOf(promotionId))?.status === status;
+
+  /** Lleva un reclamo a NEEDS_APPROVAL: un solo POST sin respuesta con WORKER_MAX_UNANSWERED=1. */
+  async function claimAwaitingApproval() {
+    const { promotionId, claimId } = await onePendingClaim();
+    provider()
+      .post('/v1/confirmations', forClaim(claimId))
+      .reply(neverResponds);
+    await drainUntil(
+      makeWorker({ WORKER_MAX_UNANSWERED: '1' }),
+      isSlotStatus(promotionId, 'NEEDS_APPROVAL'),
+    );
+    return { promotionId, claimId };
+  }
+
+  it('IT-37: tras WORKER_MAX_UNANSWERED llamadas sin respuesta seguidas, el cupo pasa a NEEDS_APPROVAL y no se reintenta más', async () => {
+    const { promotionId, claimId } = await onePendingClaim();
+    const scope = provider()
+      .post('/v1/confirmations', forClaim(claimId))
+      .reply(neverResponds)
+      .get(`/v1/confirmations/${claimId}`)
+      .times(2)
+      .reply(neverResponds);
+    const worker = makeWorker({ WORKER_MAX_UNANSWERED: '3' });
+
+    await drainUntil(worker, isSlotStatus(promotionId, 'NEEDS_APPROVAL'));
+
+    expect(scope.isDone()).toBe(true);
+    expect(await attemptsOf(claimId)).toEqual([
+      { kind: 'POST', http_status: null, outcome: 'AMBIGUOUS' },
+      { kind: 'GET', http_status: null, outcome: 'UNKNOWN' },
+      { kind: 'GET', http_status: null, outcome: 'UNKNOWN' },
+    ]);
+    // Error técnico: nunca FAILED (invariante 7). El cupo sigue retenido por su reclamo.
+    expect(await claimState(claimId)).toMatchObject({
+      status: 'PENDING',
+      needs_review: false,
+      processing_until: null,
+    });
+    expect(await slotOf(promotionId)).toMatchObject({
+      status: 'NEEDS_APPROVAL',
+      claim_id: claimId,
+    });
+    const [message] = await messagesOf(claimId);
+    expect(message?.dead_lettered_at).not.toBeNull();
+    expect(message?.processed_at).toBeNull();
+    expect(message?.last_error).toMatch(
+      /Sin respuesta del proveedor 3 veces seguidas/,
+    );
+
+    // No se vuelve a entregar.
+    await sleep(50);
+    expect(await worker.tick()).toBe(0);
+
+    // Un mensaje duplicado se descarta sin llamar al proveedor (invariante 5).
+    await db.pool.query(
+      `INSERT INTO outbox (claim_id, type, payload)
+       SELECT claim_id, type, payload FROM outbox WHERE claim_id = $1`,
+      [claimId],
+    );
+    expect(await worker.tick()).toBe(1);
+    expect(await attemptsOf(claimId)).toHaveLength(3);
+    expect((await messagesOf(claimId))[1]?.processed_at).not.toBeNull();
+
+    // El scheduler no lo reencola, aunque se considere atascado desde ya.
+    const scheduler = createPromotionScheduler(db.pool, testConfig(), {
+      stalePendingMs: 0,
+    });
+    await scheduler.runCycle();
+    expect(await messagesOf(claimId)).toHaveLength(2);
+
+    // El reporte lo cuenta en pending y en awaiting_approval_slots.
+    await expect(promotions.report(promotionId)).resolves.toMatchObject({
+      pending: 1,
+      confirmed: 0,
+      failed: 0,
+      awaiting_approval_slots: 1,
+    });
+    await expectInvariants(db.pool);
+  });
+
+  it('IT-38: una respuesta del proveedor reinicia la cuenta de llamadas sin respuesta y el 503 no cuenta', async () => {
+    const { promotionId, claimId } = await onePendingClaim();
+    // Con tope 2, dos llamadas sin respuesta seguidas lo apartarían; aquí nunca son seguidas.
+    const scope = provider()
+      .post('/v1/confirmations', forClaim(claimId))
+      .reply(503, { error: 'Service Unavailable' })
+      .post('/v1/confirmations', forClaim(claimId))
+      .reply(neverResponds)
+      .get(`/v1/confirmations/${claimId}`)
+      .reply(503, { error: 'Service Unavailable' })
+      .get(`/v1/confirmations/${claimId}`)
+      .reply(neverResponds)
+      .get(`/v1/confirmations/${claimId}`)
+      .reply(200, { claim_ref: claimId, status: 'CONFIRMED' });
+
+    await drainUntil(
+      makeWorker({ WORKER_MAX_UNANSWERED: '2' }),
+      isStatus(claimId, 'CONFIRMED'),
+    );
+
+    expect(scope.isDone()).toBe(true);
+    expect((await slotOf(promotionId))?.status).toBe('CONFIRMED');
+    expect(await attemptsOf(claimId)).toEqual([
+      { kind: 'POST', http_status: 503, outcome: 'RETRYABLE' },
+      { kind: 'POST', http_status: null, outcome: 'AMBIGUOUS' },
+      { kind: 'GET', http_status: 503, outcome: 'UNKNOWN' },
+      { kind: 'GET', http_status: null, outcome: 'UNKNOWN' },
+      { kind: 'GET', http_status: 200, outcome: 'CONFIRMED' },
+    ]);
+    await expectInvariants(db.pool);
+  });
+
+  it('IT-39: la aprobación manual confirma el reclamo y su cupo NEEDS_APPROVAL sin llamar al proveedor', async () => {
+    const { promotionId, claimId } = await claimAwaitingApproval();
+    expect(await attemptsOf(claimId)).toHaveLength(1);
+
+    // Dos aprobaciones a la vez: una confirma y la otra recibe 409.
+    const results = await Promise.allSettled([
+      claims.approve(claimId),
+      claims.approve(claimId),
+    ]);
+    const fulfilled = results.filter((r) => r.status === 'fulfilled');
+    const rejected = results.filter((r) => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(fulfilled[0]?.value).toEqual({
+      claim_id: claimId,
+      status: 'CONFIRMED',
+    });
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]?.reason).toBeInstanceOf(ConflictException);
+
+    expect(await claimState(claimId)).toMatchObject({
+      status: 'CONFIRMED',
+      processing_until: null,
+    });
+    expect(await slotOf(promotionId)).toMatchObject({
+      status: 'CONFIRMED',
+      claim_id: claimId,
+    });
+    // Sin llamadas nuevas al proveedor.
+    expect(await attemptsOf(claimId)).toHaveLength(1);
+    await expect(promotions.report(promotionId)).resolves.toMatchObject({
+      confirmed: 1,
+      pending: 0,
+      awaiting_approval_slots: 0,
+    });
+    await expectInvariants(db.pool);
+  });
+
+  it('IT-39: solo se aprueba un cupo NEEDS_APPROVAL: 409 para un PENDING en curso y 404 si el reclamo no existe', async () => {
+    const { promotionId, claimId } = await onePendingClaim();
+
+    // PENDING con su cupo HELD: todavía está en manos del proveedor.
+    await expect(claims.approve(claimId)).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+    expect((await claimState(claimId))?.status).toBe('PENDING');
+    expect((await slotOf(promotionId))?.status).toBe('HELD');
+
+    await expect(
+      claims.approve('00000000-0000-4000-8000-000000000000'),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    await expectInvariants(db.pool);
   });
 });

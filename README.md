@@ -66,7 +66,8 @@ Documentada en Swagger con ejemplos en cada operación. La API habla JSON en sna
 | POST | `/promotions` | Crea una promoción con `total_slots` cupos y vigencia de `starts_at` a `ends_at` |
 | POST | `/promotions/{id}/claims` | Reclama un cupo con `user_id`. 202 si se creó (PENDING o WAITLISTED); 200 con el mismo reclamo si la persona ya tenía uno; 409 si ese reclamo está FAILED o la promoción no está vigente; 404 si la promoción no existe |
 | GET | `/claims/{id}` | Estado del reclamo: PENDING, CONFIRMED, WAITLISTED o FAILED |
-| GET | `/promotions/{id}/report` | Confirmados, pendientes (incluidos los reasignados tras una cuarentena), en espera, fallidos y cupos en cuarentena |
+| POST | `/claims/{id}/approve` | Aprobación manual de un reclamo cuyo cupo quedó en NEEDS_APPROVAL porque el proveedor no respondió: reclamo y cupo a CONFIRMED sin llamar al proveedor. 409 si el cupo no espera aprobación; 404 si el reclamo no existe |
+| GET | `/promotions/{id}/report` | Confirmados, pendientes (incluidos los reasignados tras una cuarentena y los que esperan aprobación), en espera, fallidos, cupos en cuarentena y cupos a la espera de aprobación manual |
 | GET | `/health/live`, `/health/ready` | Proceso vivo; base de datos disponible |
 
 Cada respuesta lleva el header `x-request-id` (se reutiliza el recibido o se genera uno), que aparece en los logs JSON.
@@ -103,7 +104,7 @@ Un **monolito modular** (NestJS + TypeScript) que se despliega como **dos proces
 - **Postgres como única fuente de verdad y outbox transaccional.** El reclamo y su mensaje se escriben en la misma transacción: no existe un reclamo PENDING sin mensaje, ni un mensaje sin reclamo. No hay doble escritura entre una base y una cola.
 - **FIFO real.** `SKIP LOCKED` sirve para cupos libres (cualquiera vale), pero no para la lista de espera: saltarse una fila bloqueada le daría el cupo a la persona equivocada. La reasignación tras una cuarentena toma `pg_advisory_xact_lock(promoción)` y luego la cabeza de la lista con `ORDER BY waitlist_seq LIMIT 1 FOR UPDATE`, sin `SKIP LOCKED`. El barrido de vencimiento toma el mismo candado. Un cupo que vuelve a FREE mientras hay gente esperando (porque un reclamo que lo había tomado hizo rollback) también se le da a la cabeza de la lista en el ciclo siguiente, para que un reclamo nuevo no se salte la fila.
 - **Una sola llamada al proveedor por reclamo a la vez.** El outbox entrega "al menos una vez". Antes de llamar, el worker gana una concesión con un `UPDATE` condicional sobre `processing_until`; si no la gana, descarta el mensaje como duplicado. Todo cambio de estado exige el estado de origen (`WHERE status = 'PENDING'`), así que aplicar dos veces un resultado no hace nada.
-- **Un error técnico nunca produce FAILED.** Solo un rechazo de negocio del proveedor lleva a FAILED y cuarentena. Los errores técnicos se reintentan con espera exponencial con jitter (tope de 2 minutos) sin límite de intentos, y el cupo sigue retenido.
+- **Un error técnico nunca produce FAILED.** Solo un rechazo de negocio del proveedor lleva a FAILED y cuarentena. Los errores técnicos se reintentan con espera exponencial con jitter (tope de 2 minutos), y el cupo sigue retenido. Si el proveedor no responde (timeout o error de red) `WORKER_MAX_UNANSWERED` veces seguidas, el worker deja de reintentar: el cupo pasa a NEEDS_APPROVAL, retenido para su reclamo (que sigue PENDING), y espera una aprobación manual (`POST /claims/{id}/approve`). La cuenta se deduce de `claim_attempts` y se reinicia con cualquier respuesta del proveedor, incluido un 503.
 - **Toda llamada al proveedor queda registrada** en `claim_attempts`. De ahí se deduce, también tras un reinicio, si la próxima llamada debe ser un GET (el POST anterior fue ambiguo) o un POST.
 - **Vencimiento sin punto caliente.** No se bloquea la fila de la promoción (sería un cuello de botella a 300 req/s). Cada reclamo valida `now() < ends_at` en su transacción, y el cierre es un barrido que se repite en cada ciclo del scheduler: un reclamo que entra en espera en el último milisegundo lo recoge el barrido siguiente.
 - **NestJS.** Módulos, inyección de dependencias y OpenAPI generado desde los decoradores (`@nestjs/swagger`). Lo lento es el proveedor, y eso queda fuera del request. Un solo proceso de Node no alcanzó los 300 req/s en la medición (cada reclamo valida, registra y hace de 6 a 9 viajes a la base), por eso la API corre en varios procesos con `API_WORKERS`.
@@ -139,6 +140,7 @@ migrations/        SQL versionado
 | 409 con `status` | El `claim_ref` ya estaba registrado: aplica ese estado |
 | 503 | No se registró: reintenta con espera creciente (reenviar es seguro) |
 | Timeout, error de red o código no documentado | Ambiguo: tras la espera consulta `GET /v1/confirmations/{claim_ref}`; 200 aplica el estado, 404 reenvía el POST |
+| `WORKER_MAX_UNANSWERED` llamadas seguidas sin respuesta | Deja de reintentar: cupo a NEEDS_APPROVAL, mensaje apartado; el reclamo sigue PENDING hasta la aprobación manual |
 | 400 | Error nuestro: no reintenta; aparta el mensaje y marca el reclamo para revisión |
 
 ## Qué se descartó y por qué
@@ -159,7 +161,8 @@ migrations/        SQL versionado
 | Vence la vigencia | Los WAITLISTED pasan a FAILED; los PENDING se siguen confirmando; un cupo que sale de cuarentena queda libre, sin reasignar |
 | Cupo reasignado tras una cuarentena | El primero en espera pasa a PENDING con su propio `claim_ref`; la reasignación revalida la vigencia. En el reporte cuenta como pendiente |
 | Rechazo del proveedor (422, o 409 con REJECTED) | Decisión de negocio: reclamo FAILED y cupo en cuarentena por `QUARANTINE_MINUTES` |
-| 503, timeout o error de red | Error técnico: el reclamo sigue PENDING y se reintenta sin límite de intentos, con espera exponencial con jitter de hasta 2 minutos. Nunca produce FAILED |
+| 503, timeout o error de red | Error técnico: el reclamo sigue PENDING y se reintenta con espera exponencial con jitter de hasta 2 minutos. Nunca produce FAILED. El 503 se reintenta sin límite |
+| El proveedor no responde de forma sostenida | Tras `WORKER_MAX_UNANSWERED` llamadas seguidas sin respuesta (por defecto 10), el cupo pasa a NEEDS_APPROVAL y no se vuelve a llamar al proveedor por ese reclamo. Queda retenido hasta que alguien lo apruebe con `POST /claims/{id}/approve`, que confirma reclamo y cupo. No hay rechazo manual: un cupo sin aprobar queda retenido. El reencolado no lo toca |
 | El proveedor responde 200 con `status: REJECTED` | Lo observamos en el sandbox, aunque el contrato no lo documenta. Se trata como ambiguo y se resuelve con el GET, así que nunca se confirma por error |
 | Código no documentado | Ambiguo, igual que un timeout: se consulta con GET antes de reenviar |
 | 400 del proveedor | Error nuestro (petición inválida): reintentar no sirve. El mensaje se aparta, se registra un error y el reclamo queda PENDING marcado para revisión, reteniendo su cupo. El reencolado no lo toca |
@@ -185,10 +188,11 @@ Todas son opcionales. Se validan al arrancar: un valor inválido detiene el proc
 | `WORKER_POLL_MS` | `300` | Espera entre sondeos del outbox cuando no hay mensajes |
 | `WORKER_RETRY_BASE_MS` | `1000` | Base de la espera exponencial entre reintentos |
 | `WORKER_RETRY_MAX_MS` | `120000` | Tope de la espera entre reintentos |
+| `WORKER_MAX_UNANSWERED` | `10` | Llamadas seguidas sin respuesta del proveedor tras las que el cupo pasa a NEEDS_APPROVAL (aprobación manual) |
 | `SCHEDULER_INTERVAL_MS` | `2000` | Ciclo del scheduler (cuarentenas, vencimiento y reencolado) |
 | `LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` o `silent` |
 
-`docker-compose.yml` deja cambiar desde el entorno `API_WORKERS`, `PROVIDER_TIMEOUT_MS`, `QUARANTINE_MINUTES`, `WORKER_CONCURRENCY`, `WORKER_POLL_MS`, `SCHEDULER_INTERVAL_MS` y `LOG_LEVEL`.
+`docker-compose.yml` deja cambiar desde el entorno `API_WORKERS`, `PROVIDER_TIMEOUT_MS`, `QUARANTINE_MINUTES`, `WORKER_CONCURRENCY`, `WORKER_POLL_MS`, `WORKER_MAX_UNANSWERED`, `SCHEDULER_INTERVAL_MS` y `LOG_LEVEL`.
 
 **Cambiar la cuarentena.** Define `QUARANTINE_MINUTES` al levantar el sistema:
 

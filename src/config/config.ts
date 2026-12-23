@@ -47,6 +47,9 @@ const configSchema = z.object({
   // Backoff exponencial con jitter ante 503 o resultados ambiguos; tope de 2 min.
   WORKER_RETRY_BASE_MS: entero(1, 60_000, 1_000),
   WORKER_RETRY_MAX_MS: entero(1, 120_000, 120_000),
+  // Llamadas seguidas sin respuesta del proveedor (timeout o error de red) tras las que
+  // el worker deja de reintentar y el cupo pasa a NEEDS_APPROVAL (aprobación manual).
+  WORKER_MAX_UNANSWERED: entero(1, 1_000, 10),
   // Ciclo del scheduler: fin de cuarentena, barrido de vencimiento y reencolado.
   SCHEDULER_INTERVAL_MS: entero(100, 3_600_000, 2_000),
   LOG_LEVEL: optional(
@@ -67,6 +70,7 @@ export type AppConfig = Readonly<{
   workerPollMs: number;
   workerRetryBaseMs: number;
   workerRetryMaxMs: number;
+  workerMaxUnanswered: number;
   schedulerIntervalMs: number;
   logLevel: (typeof LOG_LEVELS)[number];
 }>;
@@ -102,6 +106,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     workerPollMs: c.WORKER_POLL_MS,
     workerRetryBaseMs: c.WORKER_RETRY_BASE_MS,
     workerRetryMaxMs: c.WORKER_RETRY_MAX_MS,
+    workerMaxUnanswered: c.WORKER_MAX_UNANSWERED,
     schedulerIntervalMs: c.SCHEDULER_INTERVAL_MS,
     logLevel: c.LOG_LEVEL,
   });

@@ -191,6 +191,7 @@ describe('POST /promotions (servicio)', () => {
       waitlisted: 2,
       failed: 1,
       quarantined_slots: 1,
+      awaiting_approval_slots: 0,
     });
   });
 

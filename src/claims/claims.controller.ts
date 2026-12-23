@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
   HttpStatus,
   Param,
   Post,
@@ -176,7 +177,7 @@ export class ClaimsController {
   @ApiOperation({
     summary: 'Consultar un reclamo',
     description:
-      'Devuelve el estado actual del reclamo: PENDING (tiene un cupo y espera la confirmación del proveedor), ' +
+      'Devuelve el estado actual del reclamo: PENDING (tiene un cupo y espera la confirmación del proveedor o, si el proveedor no respondió, la aprobación manual), ' +
       'CONFIRMED, WAITLISTED (en lista de espera) o FAILED (definitivo: rechazado por el proveedor o vencida la promoción).',
   })
   @ApiParam({
@@ -233,5 +234,78 @@ export class ClaimsController {
     @Param('id', uuidOr404('Reclamo no encontrado')) claimId: string,
   ): Promise<ClaimResponseDto> {
     return this.claims.findById(claimId);
+  }
+
+  @Post('claims/:id/approve')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Aprobar manualmente un reclamo',
+    description:
+      'Cuando el proveedor no responde (timeout o error de red) WORKER_MAX_UNANSWERED veces seguidas, ' +
+      'el worker deja de reintentar y el cupo queda en NEEDS_APPROVAL, retenido para su reclamo, que sigue PENDING. ' +
+      'Esta operación confirma el reclamo y su cupo sin llamar al proveedor. ' +
+      'Solo vale para reclamos cuyo cupo espera aprobación; el reporte los cuenta en awaiting_approval_slots.',
+  })
+  @ApiParam({
+    name: 'id',
+    description: 'Id del reclamo (claim_id) cuyo cupo espera aprobación.',
+    format: 'uuid',
+    example: EXAMPLE_CLAIM_ID,
+  })
+  @ApiOkResponse({
+    description: 'Reclamo y cupo confirmados',
+    content: {
+      'application/json': {
+        schema: { $ref: getSchemaPath(ClaimResponseDto) },
+        examples: {
+          aprobado: {
+            summary: 'Aprobado manualmente',
+            value: { claim_id: EXAMPLE_CLAIM_ID, status: 'CONFIRMED' },
+          },
+        },
+      },
+    },
+  })
+  @ApiNotFoundResponse({
+    description: 'El reclamo no existe (o el id no es un UUID)',
+    content: {
+      'application/json': {
+        schema: { $ref: getSchemaPath(ApiErrorDto) },
+        examples: {
+          no_existe: {
+            summary: 'Reclamo no encontrado',
+            value: {
+              statusCode: 404,
+              error: 'Not Found',
+              message: 'Reclamo no encontrado',
+            },
+          },
+        },
+      },
+    },
+  })
+  @ApiConflictResponse({
+    description:
+      'El cupo del reclamo no espera aprobación: sigue en curso con el proveedor, ya se resolvió o no tiene cupo',
+    content: {
+      'application/json': {
+        schema: { $ref: getSchemaPath(ApiErrorDto) },
+        examples: {
+          no_espera_aprobacion: {
+            summary: 'No está a la espera de aprobación manual',
+            value: {
+              statusCode: 409,
+              error: 'Conflict',
+              message: 'El reclamo no está a la espera de aprobación manual',
+            },
+          },
+        },
+      },
+    },
+  })
+  approve(
+    @Param('id', uuidOr404('Reclamo no encontrado')) claimId: string,
+  ): Promise<ClaimResponseDto> {
+    return this.claims.approve(claimId);
   }
 }

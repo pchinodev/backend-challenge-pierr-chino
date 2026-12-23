@@ -60,14 +60,14 @@ export class PromotionsService {
   /**
    * Reporte de la promoción (CU-08). Una sola sentencia: todos los conteos salen de
    * la misma foto de la base. Los reclamos reasignados tras una cuarentena están
-   * PENDING, así que cuentan en pending. Lanza 404 si la promoción no existe.
+   * PENDING, así que cuentan en pending, igual que los que esperan aprobación manual. Lanza 404 si la promoción no existe.
    */
   async report(promotionId: string): Promise<PromotionReportDto> {
     const { rows } = await this.pool.query<PromotionReportDto>(
       `SELECT p.id AS promotion_id,
               p.total_slots,
               c.confirmed, c.pending, c.waitlisted, c.failed,
-              s.quarantined_slots
+              s.quarantined_slots, s.awaiting_approval_slots
          FROM promotions p
         CROSS JOIN LATERAL (
           SELECT count(*) FILTER (WHERE status = 'CONFIRMED')::int  AS confirmed,
@@ -76,8 +76,9 @@ export class PromotionsService {
                  count(*) FILTER (WHERE status = 'FAILED')::int     AS failed
             FROM claims WHERE promotion_id = p.id) c
         CROSS JOIN LATERAL (
-          SELECT count(*)::int AS quarantined_slots
-            FROM slots WHERE promotion_id = p.id AND status = 'QUARANTINE') s
+          SELECT count(*) FILTER (WHERE status = 'QUARANTINE')::int     AS quarantined_slots,
+                 count(*) FILTER (WHERE status = 'NEEDS_APPROVAL')::int AS awaiting_approval_slots
+            FROM slots WHERE promotion_id = p.id) s
         WHERE p.id = $1`,
       [promotionId],
     );

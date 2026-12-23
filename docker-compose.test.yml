@@ -19,6 +19,9 @@ x-test-env: &test-env
   SCHEDULER_INTERVAL_MS: "1000"
   # Reintentos con tope de 5 s: al volver el proveedor, el reclamo avanza enseguida.
   WORKER_RETRY_MAX_MS: "5000"
+  # Con esperas cortas, FT-05 y FT-09 acumulan varias llamadas sin respuesta mientras el
+  # proveedor está detenido: un tope alto evita que pasen a aprobación manual.
+  WORKER_MAX_UNANSWERED: "100"
   PROVIDER_URL: ${PROVIDER_URL:-http://provider:9000}
 
 services:

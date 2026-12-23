@@ -19,21 +19,23 @@ const CHECKS: Record<string, string> = {
     SELECT promotion_id, user_id, count(*) AS total
       FROM claims GROUP BY promotion_id, user_id HAVING count(*) > 1`,
 
-  // Un cupo HELD pertenece a un PENDING, y uno CONFIRMED a un CONFIRMED.
+  // Un cupo HELD o NEEDS_APPROVAL pertenece a un PENDING, y uno CONFIRMED a un CONFIRMED.
   'cupo ocupado con un reclamo en otro estado': `
     SELECT s.id AS slot_id, s.status AS slot_status, c.id AS claim_id, c.status
       FROM slots s JOIN claims c ON c.id = s.claim_id
-     WHERE (s.status = 'HELD' AND c.status <> 'PENDING')
+     WHERE (s.status IN ('HELD', 'NEEDS_APPROVAL') AND c.status <> 'PENDING')
         OR (s.status = 'CONFIRMED' AND c.status <> 'CONFIRMED')`,
 
-  // Un PENDING retiene exactamente un cupo HELD; un CONFIRMED, uno CONFIRMED.
+  // Un PENDING retiene exactamente un cupo HELD o NEEDS_APPROVAL; un CONFIRMED, uno CONFIRMED.
   'reclamo sin su cupo': `
     SELECT c.id, c.status, count(s.id) AS slots
       FROM claims c LEFT JOIN slots s ON s.claim_id = c.id
      WHERE c.status IN ('PENDING', 'CONFIRMED')
      GROUP BY c.id, c.status
     HAVING count(s.id) <> 1
-        OR bool_or(s.status <> CASE c.status WHEN 'PENDING' THEN 'HELD' ELSE 'CONFIRMED' END)`,
+        OR bool_or(CASE c.status
+                     WHEN 'PENDING' THEN s.status NOT IN ('HELD', 'NEEDS_APPROVAL')
+                     ELSE s.status <> 'CONFIRMED' END)`,
 
   // WAITLISTED y FAILED no retienen cupo.
   'reclamo en espera o fallido con cupo': `
@@ -44,10 +46,10 @@ const CHECKS: Record<string, string> = {
   // Nunca más cupos ocupados que el total.
   'más ocupados que el total': `
     SELECT p.id, p.total_slots,
-           count(s.id) FILTER (WHERE s.status IN ('HELD', 'CONFIRMED')) AS ocupados
+           count(s.id) FILTER (WHERE s.status IN ('HELD', 'NEEDS_APPROVAL', 'CONFIRMED')) AS ocupados
       FROM promotions p JOIN slots s ON s.promotion_id = p.id
      GROUP BY p.id, p.total_slots
-    HAVING count(s.id) FILTER (WHERE s.status IN ('HELD', 'CONFIRMED')) > p.total_slots`,
+    HAVING count(s.id) FILTER (WHERE s.status IN ('HELD', 'NEEDS_APPROVAL', 'CONFIRMED')) > p.total_slots`,
 
   // Un reclamo en espera nunca tuvo mensaje: solo se encola al quedar PENDING.
   'mensaje en outbox de un reclamo en espera': `

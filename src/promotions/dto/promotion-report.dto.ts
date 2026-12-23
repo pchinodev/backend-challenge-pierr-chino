@@ -40,4 +40,12 @@ export class PromotionReportDto {
     example: 4,
   })
   quarantined_slots!: number;
+
+  @ApiProperty({
+    description:
+      'Cupos a la espera de aprobación manual porque el proveedor no respondió ' +
+      '(NEEDS_APPROVAL). Sus reclamos cuentan en pending.',
+    example: 1,
+  })
+  awaiting_approval_slots!: number;
 }

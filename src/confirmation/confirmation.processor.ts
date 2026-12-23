@@ -14,18 +14,27 @@ export interface ProcessorOptions {
   quarantineMinutes: number;
   retryBaseMs: number;
   retryMaxMs: number;
+  /** Llamadas seguidas sin respuesta tras las que el cupo pasa a NEEDS_APPROVAL. */
+  maxUnanswered: number;
 }
 
 /** Qué hacer con el mensaje después de hablar con el proveedor. */
 type Decision =
   | { kind: 'CONFIRMED' }
   | { kind: 'REJECTED' }
-  | { kind: 'RETRY'; reason: string }
+  /** unanswered: la última llamada no tuvo respuesta (timeout o error de red). */
+  | { kind: 'RETRY'; reason: string; unanswered: boolean }
   | { kind: 'REVIEW'; reason: string };
 
 /** Resultado de procesar un mensaje; útil para logs y pruebas. */
 export type ProcessResult =
-  'CONFIRMED' | 'REJECTED' | 'RETRY' | 'REVIEW' | 'DUPLICATE' | 'ERROR';
+  | 'CONFIRMED'
+  | 'REJECTED'
+  | 'RETRY'
+  | 'NEEDS_APPROVAL'
+  | 'REVIEW'
+  | 'DUPLICATE'
+  | 'ERROR';
 
 /**
  * Procesa un mensaje ConfirmClaim aplicando la tabla "Contrato del proveedor".
@@ -80,7 +89,11 @@ export class ConfirmationProcessor {
         case 'REJECTED':
           return { kind: 'REJECTED' };
         case 'UNKNOWN':
-          return { kind: 'RETRY', reason: describe('GET', get) };
+          return {
+            kind: 'RETRY',
+            reason: describe('GET', get),
+            unanswered: get.httpStatus === null,
+          };
         case 'NOT_FOUND':
           // No lo registró: reenviar el POST es seguro.
           break;
@@ -100,7 +113,11 @@ export class ConfirmationProcessor {
         return { kind: 'REJECTED' };
       case 'RETRYABLE':
       case 'AMBIGUOUS':
-        return { kind: 'RETRY', reason: describe('POST', post) };
+        return {
+          kind: 'RETRY',
+          reason: describe('POST', post),
+          unanswered: post.httpStatus === null,
+        };
       case 'NON_RETRYABLE':
         return { kind: 'REVIEW', reason: describe('POST', post) };
     }
@@ -128,6 +145,12 @@ export class ConfirmationProcessor {
         return 'REJECTED';
 
       case 'RETRY': {
+        if (decision.unanswered) {
+          const streak = await this.repository.unansweredStreak(claimId);
+          if (streak >= this.options.maxUnanswered) {
+            return this.holdForApproval(message, streak, decision.reason);
+          }
+        }
         const delayMs = backoffDelay(
           message.deliveries,
           this.options.retryBaseMs,
@@ -156,6 +179,33 @@ export class ConfirmationProcessor {
         );
         return 'REVIEW';
     }
+  }
+
+  /**
+   * El proveedor no respondió maxUnanswered veces seguidas: en vez de seguir
+   * reintentando con backoff y jitter, el cupo pasa a NEEDS_APPROVAL y el mensaje se
+   * aparta. El reclamo sigue PENDING hasta que alguien lo apruebe a mano.
+   */
+  private async holdForApproval(
+    message: ConfirmationMessage,
+    streak: number,
+    lastReason: string,
+  ): Promise<ProcessResult> {
+    const { claimId } = message;
+    if (!(await this.repository.holdForApproval(claimId))) {
+      // Ya no estaba PENDING con su cupo HELD: otro camino lo resolvió.
+      await this.queue.ack(message);
+      return 'DUPLICATE';
+    }
+    await this.queue.deadLetter(
+      message,
+      `Sin respuesta del proveedor ${streak} veces seguidas; espera aprobación manual. Último: ${lastReason}`,
+    );
+    this.logger.error(
+      { claim_id: claimId, unanswered: streak, reason: lastReason },
+      'El proveedor no responde; cupo a la espera de aprobación manual',
+    );
+    return 'NEEDS_APPROVAL';
   }
 }
 

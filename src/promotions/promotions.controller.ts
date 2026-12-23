@@ -140,6 +140,7 @@ export class PromotionsController {
               waitlisted: 12,
               failed: 7,
               quarantined_slots: 4,
+              awaiting_approval_slots: 1,
             },
           },
         },

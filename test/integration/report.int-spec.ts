@@ -93,6 +93,7 @@ describe('Reporte de la promoción (integración)', () => {
       waitlisted: 2, // u7 y u8
       failed: 3, // u2, u3 y u4
       quarantined_slots: 2,
+      awaiting_approval_slots: 0,
     });
     await expect(promotions.report(other)).resolves.toEqual({
       promotion_id: other,
@@ -102,6 +103,7 @@ describe('Reporte de la promoción (integración)', () => {
       waitlisted: 1,
       failed: 0,
       quarantined_slots: 0,
+      awaiting_approval_slots: 0,
     });
   });
 
@@ -116,6 +118,7 @@ describe('Reporte de la promoción (integración)', () => {
       waitlisted: 0,
       failed: 0,
       quarantined_slots: 0,
+      awaiting_approval_slots: 0,
     });
   });
 

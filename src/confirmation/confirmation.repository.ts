@@ -14,15 +14,19 @@ export class ConfirmationRepository {
 
   /**
    * Invariante 5: concesión exclusiva sobre el reclamo antes de llamar al proveedor.
-   * Devuelve false si el reclamo ya no está PENDING u otro worker tiene la concesión.
+   * Devuelve false si el reclamo ya no está PENDING, otro worker tiene la concesión o
+   * su cupo espera aprobación manual (ya no se llama al proveedor por él).
    */
   async winLease(claimId: string, leaseMs: number): Promise<boolean> {
     const { rowCount } = await this.pool.query(
-      `UPDATE claims
+      `UPDATE claims c
           SET processing_until = now() + make_interval(secs => $2::double precision / 1000)
-        WHERE id = $1
-          AND status = 'PENDING'
-          AND (processing_until IS NULL OR processing_until < now())`,
+        WHERE c.id = $1
+          AND c.status = 'PENDING'
+          AND (c.processing_until IS NULL OR c.processing_until < now())
+          AND NOT EXISTS (
+            SELECT 1 FROM slots s
+             WHERE s.claim_id = c.id AND s.status = 'NEEDS_APPROVAL')`,
       [claimId, leaseMs],
     );
     return rowCount === 1;
@@ -46,6 +50,25 @@ export class ConfirmationRepository {
       [claimId],
     );
     return rows[0];
+  }
+
+  /**
+   * Llamadas seguidas sin respuesta del proveedor (http_status NULL: timeout o error
+   * de red) desde la última que sí tuvo respuesta. Se deduce de claim_attempts, así
+   * sobrevive a reinicios del worker.
+   */
+  async unansweredStreak(claimId: string): Promise<number> {
+    const { rows } = await this.pool.query<{ streak: number }>(
+      `SELECT count(*)::int AS streak
+         FROM claim_attempts
+        WHERE claim_id = $1
+          AND http_status IS NULL
+          AND id > COALESCE(
+                (SELECT max(id) FROM claim_attempts
+                  WHERE claim_id = $1 AND http_status IS NOT NULL), 0)`,
+      [claimId],
+    );
+    return rows[0]?.streak ?? 0;
   }
 
   /** Invariante 9: toda llamada al proveedor queda registrada. */
@@ -85,7 +108,7 @@ export class ConfirmationRepository {
       if (claim.rowCount !== 1) return false;
       await client.query(
         `UPDATE slots SET status = 'CONFIRMED'
-          WHERE claim_id = $1 AND status = 'HELD'`,
+          WHERE claim_id = $1 AND status IN ('HELD', 'NEEDS_APPROVAL')`,
         [claimId],
       );
       return true;
@@ -110,7 +133,7 @@ export class ConfirmationRepository {
             SET status = 'QUARANTINE',
                 claim_id = NULL,
                 quarantine_until = now() + make_interval(secs => $2::double precision * 60)
-          WHERE claim_id = $1 AND status = 'HELD'`,
+          WHERE claim_id = $1 AND status IN ('HELD', 'NEEDS_APPROVAL')`,
         [claimId, quarantineMinutes],
       );
       return true;
@@ -120,8 +143,8 @@ export class ConfirmationRepository {
   /**
    * Red de seguridad: reencola los PENDING sin actividad desde hace más de staleMs y
    * sin mensaje vivo en el outbox (por ejemplo, si un mensaje se perdiera).
-   * No reencola los marcados para revisión (400 del proveedor) ni los que tienen una
-   * concesión vigente. "Actividad" es claims.updated_at: el trigger lo mueve en cada
+   * No reencola los marcados para revisión (400 del proveedor), los que esperan
+   * aprobación manual (cupo NEEDS_APPROVAL) ni los que tienen una concesión vigente. "Actividad" es claims.updated_at: el trigger lo mueve en cada
    * concesión, intento registrado y cambio de estado, y aquí también, para que el mismo
    * reclamo no se reencole en el ciclo siguiente.
    * Un duplicado por una carrera entre dos schedulers es inofensivo: la concesión
@@ -144,6 +167,9 @@ export class ConfirmationRepository {
             AND NOT c.needs_review
             AND c.updated_at < now() - make_interval(secs => $1::double precision / 1000)
             AND (c.processing_until IS NULL OR c.processing_until < now())
+            AND NOT EXISTS (
+              SELECT 1 FROM slots s
+               WHERE s.claim_id = c.id AND s.status = 'NEEDS_APPROVAL')
             AND NOT EXISTS (
               SELECT 1 FROM outbox o
                WHERE o.claim_id = c.id
@@ -178,5 +204,28 @@ export class ConfirmationRepository {
         WHERE id = $1 AND status = 'PENDING'`,
       [claimId],
     );
+  }
+
+  /**
+   * El proveedor no responde: el cupo pasa de HELD a NEEDS_APPROVAL y queda retenido
+   * para su reclamo, que sigue PENDING (un error técnico nunca produce FAILED,
+   * invariante 7). Desde ahí solo sale por aprobación manual.
+   * Devuelve false si el reclamo ya no estaba PENDING o su cupo no estaba HELD.
+   */
+  async holdForApproval(claimId: string): Promise<boolean> {
+    return withTransaction(this.pool, async (client) => {
+      const claim = await client.query(
+        `UPDATE claims SET processing_until = NULL
+          WHERE id = $1 AND status = 'PENDING'`,
+        [claimId],
+      );
+      if (claim.rowCount !== 1) return false;
+      const slot = await client.query(
+        `UPDATE slots SET status = 'NEEDS_APPROVAL'
+          WHERE claim_id = $1 AND status = 'HELD'`,
+        [claimId],
+      );
+      return slot.rowCount === 1;
+    });
   }
 }

@@ -243,4 +243,60 @@ describe('POST /promotions/{id}/claims (servicio)', () => {
     expectToMatchOpenApi(doc, '/claims/{id}', 'get', 404, res.body);
     expect(res.body).toMatchObject({ message: 'Reclamo no encontrado' });
   });
+
+  const approve = (claimId: string) =>
+    http().post(`/claims/${claimId}/approve`).send();
+
+  it('ST-15: aprobar un reclamo cuyo cupo está en NEEDS_APPROVAL responde 200 CONFIRMED', async () => {
+    const promotionId = await createPromotion(1);
+    const { claim_id } = (await claim(promotionId, { user_id: 'st15-a' }))
+      .body as ClaimBody;
+    // Como lo deja el worker cuando el proveedor no responde.
+    await db.pool.query(
+      `UPDATE slots SET status = 'NEEDS_APPROVAL' WHERE claim_id = $1`,
+      [claim_id],
+    );
+
+    const res = await approve(claim_id);
+
+    expect(res.status).toBe(200);
+    expectToMatchOpenApi(doc, '/claims/{id}/approve', 'post', 200, res.body);
+    expect(res.body).toEqual({ claim_id, status: 'CONFIRMED' });
+    expect((await getClaim(claim_id)).body).toEqual({
+      claim_id,
+      status: 'CONFIRMED',
+    });
+
+    // Repetir la aprobación: ya no espera aprobación.
+    const again = await approve(claim_id);
+    expect(again.status).toBe(409);
+    expectToMatchOpenApi(doc, '/claims/{id}/approve', 'post', 409, again.body);
+  });
+
+  it('ST-15: un reclamo que no espera aprobación responde 409; uno inexistente o un id inválido, 404', async () => {
+    const promotionId = await createPromotion(1);
+    const { claim_id } = (await claim(promotionId, { user_id: 'st15-b' }))
+      .body as ClaimBody;
+
+    const pending = await approve(claim_id);
+    expect(pending.status).toBe(409);
+    expect(pending.body).toEqual({
+      statusCode: 409,
+      error: 'Conflict',
+      message: 'El reclamo no está a la espera de aprobación manual',
+    });
+    expect((await getClaim(claim_id)).body).toMatchObject({
+      status: 'PENDING',
+    });
+
+    for (const id of [
+      '00000000-0000-4000-8000-000000000000',
+      'no-es-un-uuid',
+    ]) {
+      const res = await approve(id);
+      expect(res.status).toBe(404);
+      expectToMatchOpenApi(doc, '/claims/{id}/approve', 'post', 404, res.body);
+      expect(res.body).toMatchObject({ message: 'Reclamo no encontrado' });
+    }
+  });
 });

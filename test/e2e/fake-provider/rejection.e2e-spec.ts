@@ -51,6 +51,7 @@ describe('Rechazo, cuarentena y reasignación (E2E, proveedor falso)', () => {
       waitlisted: 1,
       failed: 1,
       quarantined_slots: 1,
+      awaiting_approval_slots: 0,
     });
 
     // Al terminar la cuarentena (6 s), u2 recibe el cupo sin volver a reclamar.

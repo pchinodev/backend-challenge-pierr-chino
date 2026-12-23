@@ -47,6 +47,7 @@ export function createConfirmationWorker(
       quarantineMinutes: config.quarantineMinutes,
       retryBaseMs: config.workerRetryBaseMs,
       retryMaxMs: config.workerRetryMaxMs,
+      maxUnanswered: config.workerMaxUnanswered,
     },
   );
   return new ConfirmationWorker(queue, processor, {

@@ -40,6 +40,7 @@ export interface Report {
   waitlisted: number;
   failed: number;
   quarantined_slots: number;
+  awaiting_approval_slots: number;
 }
 
 async function call(

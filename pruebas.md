@@ -119,6 +119,9 @@ Verifican que el worker trate cada respuesta documentada del proveedor (v1.0) co
 | IT-34 | Integración | CU-11 | Fallas intermitentes del proveedor | 1. nock: POST 503, POST 502 con HTML, GET 503, GET 404, POST sin respuesta, GET 200 CONFIRMED. | CONFIRMED; nunca FAILED; los 6 intentos registrados en orden |
 | IT-35 | Integración | CU-16 | Worker muere tras la respuesta y antes de guardarla | 1. Reclamos sin intentos registrados. 2. nock responde 409 CONFIRMED a uno y 409 REJECTED a otro. | CONFIRMED y FAILED respectivamente, con un solo intento cada uno |
 | IT-36 | Integración | CU-16 | La base corta todas las conexiones | 1. Worker en marcha con 4 reclamos. 2. `pg_terminate_backend` de todas las conexiones. | El worker se recupera y confirma los 4; nunca FAILED |
+| IT-37 | Integración | CU-11 | El proveedor no responde de forma sostenida | 1. `WORKER_MAX_UNANSWERED=3`. 2. nock: POST y dos GET sin respuesta. 3. Duplicar el mensaje. 4. Ejecutar el scheduler. | Cupo NEEDS_APPROVAL y reclamo PENDING (nunca FAILED); mensaje apartado; el duplicado se descarta sin llamar al proveedor; el scheduler no lo reencola; el reporte lo cuenta en `awaiting_approval_slots` |
+| IT-38 | Integración | CU-11 | Una respuesta reinicia la cuenta | 1. `WORKER_MAX_UNANSWERED=2`. 2. nock: POST 503, POST sin respuesta, GET 503, GET sin respuesta, GET 200 CONFIRMED. | CONFIRMED: nunca hubo dos llamadas seguidas sin respuesta y el 503 no cuenta |
+| IT-39 | Integración | — | Aprobación manual | 1. Reclamo con su cupo en NEEDS_APPROVAL. 2. Dos aprobaciones a la vez. 3. Aprobar un PENDING con cupo HELD y un reclamo inexistente. | Una aprobación confirma reclamo y cupo sin llamar al proveedor y la otra recibe 409; el PENDING en curso recibe 409 y no cambia; el inexistente, 404 |
 | FT-09 | Funcional E2E | CU-16 | El proveedor se reinicia | 1. Promoción de 5 cupos y 5 reclamos. 2. `docker compose restart provider` a mitad del proceso. 3. Esperar estados finales. | Todos llegan a estado final; cupos ocupados ≤ 5 |
 
 ## Casos de servicio (API y contrato)
@@ -140,6 +143,7 @@ Probamos la API por HTTP como la vería un cliente: la app NestJS arranca en mem
 | ST-11 | — | Métricas | 1. Hacer 3 reclamos. 2. `GET /metrics`. | Formato Prometheus válido; `claims_total` refleja los 3 reclamos y existe el histograma de latencia |
 | ST-12 | — | Health checks | 1. `GET /health/ready` con todo arriba. 2. Detener RabbitMQ y repetir. 3. `GET /health/live`. | 200; luego 503 indicando RabbitMQ; `live` sigue en 200 |
 | ST-13 | — | Seguridad básica | 1. `user_id` con SQL, con Unicode y con más de 200 caracteres. 2. Ids con SQL o de 5.000 caracteres en la ruta. 3. JSON malformado. 4. Cuerpo de más de 100 KB. | SQL y Unicode se guardan literales; 400, 404 y 413 controlados, sin stack, SQL ni credenciales en la respuesta |
+| ST-15 | — | Aprobación manual | 1. Cupo en NEEDS_APPROVAL. 2. `POST /claims/{id}/approve` dos veces. 3. Aprobar un PENDING en curso, un id inexistente y uno que no es UUID. | 200 CONFIRMED y luego 409; 409 sin cambios; 404 y 404; respuestas conformes al OpenAPI |
 | ST-14 | — | Página de reclamo | 1. `GET /`. 2. `GET /docs/openapi.json`. | HTML con el formulario, que usa solo `POST /promotions/{id}/claims` y `GET /claims/{id}` y pinta con `textContent`; la ruta no figura en el OpenAPI |
 
 En ST-03 y ST-11 se revisa también que cada respuesta traiga el header `x-request-id` y que el mismo id aparezca en los logs del reclamo.

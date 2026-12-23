@@ -101,6 +101,43 @@ export class ClaimsService {
     return { claim_id: row.id, status: row.status };
   }
 
+  /**
+   * Aprobación manual de un reclamo cuyo cupo quedó en NEEDS_APPROVAL porque el
+   * proveedor no respondió: reclamo y cupo a CONFIRMED, sin llamar al proveedor.
+   * Lanza 404 si el reclamo no existe y 409 si su cupo no espera aprobación.
+   */
+  async approve(claimId: string): Promise<ClaimResponseDto> {
+    const approved = await withTransaction(this.pool, async (client) => {
+      // Bloquea el cupo: una aprobación concurrente del mismo reclamo espera y no lo encuentra.
+      const slot = await client.query(
+        `UPDATE slots SET status = 'CONFIRMED'
+          WHERE claim_id = $1 AND status = 'NEEDS_APPROVAL'`,
+        [claimId],
+      );
+      if (slot.rowCount !== 1) return false;
+      const claim = await client.query(
+        `UPDATE claims SET status = 'CONFIRMED', processing_until = NULL
+          WHERE id = $1 AND status = 'PENDING'`,
+        [claimId],
+      );
+      if (claim.rowCount !== 1) {
+        // Un cupo NEEDS_APPROVAL siempre es de un PENDING; si no, no se toca nada.
+        throw new Error(
+          `Cupo NEEDS_APPROVAL de un reclamo que no está PENDING: ${claimId}`,
+        );
+      }
+      return true;
+    });
+    if (approved) return { claim_id: claimId, status: 'CONFIRMED' };
+
+    await this.findById(claimId); // 404 si no existe
+    throw new ConflictException({
+      statusCode: 409,
+      error: 'Conflict',
+      message: 'El reclamo no está a la espera de aprobación manual',
+    });
+  }
+
   /** Paso (a): el reclamo existente de la persona, o undefined. Lanza 409 si está FAILED. */
   private async findExisting(
     promotionId: string,

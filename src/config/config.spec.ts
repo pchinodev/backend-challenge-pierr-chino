@@ -14,6 +14,7 @@ describe('loadConfig', () => {
       workerPollMs: 300,
       workerRetryBaseMs: 1_000,
       workerRetryMaxMs: 120_000,
+      workerMaxUnanswered: 10,
       schedulerIntervalMs: 2_000,
       logLevel: 'info',
     });
@@ -28,6 +29,7 @@ describe('loadConfig', () => {
       PROVIDER_TIMEOUT_MS: '2500',
       WORKER_CONCURRENCY: '5',
       WORKER_POLL_MS: '1000',
+      WORKER_MAX_UNANSWERED: '3',
       SCHEDULER_INTERVAL_MS: '1000',
       LOG_LEVEL: 'debug',
     });
@@ -39,6 +41,7 @@ describe('loadConfig', () => {
       providerTimeoutMs: 2500,
       workerConcurrency: 5,
       workerPollMs: 1000,
+      workerMaxUnanswered: 3,
       schedulerIntervalMs: 1000,
       logLevel: 'debug',
     });
@@ -67,6 +70,8 @@ describe('loadConfig', () => {
     ['WORKER_POLL_MS', '-300'],
     ['WORKER_RETRY_BASE_MS', '0'],
     ['WORKER_RETRY_MAX_MS', '120001'],
+    ['WORKER_MAX_UNANSWERED', '0'],
+    ['WORKER_MAX_UNANSWERED', '1.5'],
     ['SCHEDULER_INTERVAL_MS', '99'],
     ['SCHEDULER_INTERVAL_MS', 'abc'],
     ['LOG_LEVEL', 'verbose'],

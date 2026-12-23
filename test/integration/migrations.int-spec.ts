@@ -11,7 +11,11 @@ import {
 import { startPostgres } from '../support/postgres.js';
 
 /** Migraciones del repositorio, en orden. */
-const MIGRATIONS = ['001_esquema_inicial', '002_outbox_dead_letter'];
+const MIGRATIONS = [
+  '001_esquema_inicial',
+  '002_outbox_dead_letter',
+  '003_slot_needs_approval',
+];
 
 describe('Migraciones', () => {
   let db: Awaited<ReturnType<typeof startPostgres>>;
@@ -125,6 +129,19 @@ describe('Migraciones', () => {
           [promotionId],
         ),
       ).rejects.toThrow(/slots_quarantine_matches_status/);
+      // NEEDS_APPROVAL retiene el cupo: exige reclamo. Un estado desconocido no entra.
+      await expect(
+        pool.query(
+          `INSERT INTO slots (promotion_id, status) VALUES ($1, 'NEEDS_APPROVAL')`,
+          [promotionId],
+        ),
+      ).rejects.toThrow(/slots_claim_matches_status/);
+      await expect(
+        pool.query(
+          `INSERT INTO slots (promotion_id, status) VALUES ($1, 'APPROVED')`,
+          [promotionId],
+        ),
+      ).rejects.toThrow(/slots_status_valid/);
 
       // Un segundo reclamo de la misma persona viola claims_one_per_user, aunque el primero esté FAILED.
       await pool.query(
